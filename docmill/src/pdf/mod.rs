@@ -238,6 +238,14 @@ impl<'a> Engine<'a> {
                 }
                 "n" => path.clear(),
                 "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" => c.rules.append(&mut path),
+                "BI" => {
+                    let img = v
+                        .first()
+                        .and_then(|v| v.as_stream().ok())
+                        .and_then(|st| decode_image(self.doc, st));
+                    c.pics
+                        .push((s.ctm.rect(0., 0., 1., 1.)[1], self.output.image(img)))
+                }
                 "Do" if !v.is_empty() => {
                     if let Some(stream) =
                         resource(self.doc, r, b"XObject", &v[0]).and_then(|o| o.as_stream().ok())
@@ -262,7 +270,12 @@ impl<'a> Engine<'a> {
                                     depth + 1,
                                 )?
                             }
-                            b"Image" if !dict.has(b"ImageMask") => {
+                            b"Image"
+                                if !dict
+                                    .get(b"ImageMask")
+                                    .and_then(Obj::as_bool)
+                                    .unwrap_or(false) =>
+                            {
                                 let img = decode_image(self.doc, stream);
                                 c.pics
                                     .push((s.ctm.rect(0., 0., 1., 1.)[1], self.output.image(img)));
@@ -298,20 +311,22 @@ fn decode_pixels(doc: &Pdf, st: &Stream) -> Option<image::DynamicImage> {
     if st.content.starts_with(&[0xff, 0xd8]) {
         return image::load_from_memory(&st.content).ok();
     }
-    let w = number(d, b"Width", 0.) as u32;
-    let h = number(d, b"Height", 0.) as u32;
+    let w = number(d, b"Width", number(d, b"W", 0.)) as u32;
+    let h = number(d, b"Height", number(d, b"H", 0.)) as u32;
     if w == 0 || h == 0 || w as u64 * h as u64 > 50_000_000 {
         return None;
     }
     let b = st.get_plain_content_with_limit(200 << 20).ok()?;
-    let cs = get(doc, d, b"ColorSpace")?;
+    let cs = get(doc, d, b"ColorSpace").or_else(|| get(doc, d, b"CS"))?;
     let size = w as usize * h as usize;
-    let bits = number(d, b"BitsPerComponent", 8.) as usize;
+    let bits = number(d, b"BitsPerComponent", number(d, b"BPC", 8.)) as usize;
     if let Ok(palette) = cs.as_array()
         && palette.len() == 4
-        && palette[0].as_name().ok() == Some(b"Indexed")
+        && matches!(palette[0].as_name(), Ok(b"Indexed" | b"I"))
     {
-        if !matches!(bits, 1 | 2 | 4 | 8) || palette[1].as_name().ok() != Some(b"DeviceRGB") {
+        if !matches!(bits, 1 | 2 | 4 | 8)
+            || !matches!(palette[1].as_name(), Ok(b"DeviceRGB" | b"RGB"))
+        {
             return None;
         }
         let lookup = doc.dereference(&palette[3]).ok()?.1;
@@ -350,7 +365,7 @@ fn decode_pixels(doc: &Pdf, st: &Stream) -> Option<image::DynamicImage> {
         }
         8 if b.len() == size => image::GrayImage::from_raw(w, h, b).map(Into::into),
         8 if b.len() == size * 3 => image::RgbImage::from_raw(w, h, b).map(Into::into),
-        8 if cs.as_name().ok() == Some(b"DeviceCMYK") && b.len() == size * 4 => {
+        8 if matches!(cs.as_name(), Ok(b"DeviceCMYK" | b"CMYK")) && b.len() == size * 4 => {
             let rgb = b
                 .as_chunks::<4>()
                 .0

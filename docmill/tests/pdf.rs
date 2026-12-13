@@ -15,7 +15,7 @@ fn pdf(contents: &[&str]) -> Vec<u8> {
             dictionary! {"Type"=>"Page","Parent"=>pages,"Contents"=>stream},
         )));
     }
-    d.objects.insert(pages,dictionary!{"Type"=>"Pages","Count"=>kids.len() as i64,"Kids"=>kids,"MediaBox"=>vec![0.into(),0.into(),400.into(),500.into()],"Resources"=>dictionary!{"Font"=>dictionary!{"F"=>font,"M"=>dictionary!{"Type"=>"Font","Subtype"=>"Type1","BaseFont"=>"Courier"},"C"=>cid},"XObject"=>dictionary!{"Im"=>image,"Form"=>form}}}.into());
+    d.objects.insert(pages,dictionary!{"Type"=>"Pages","Count"=>kids.len() as i64,"Kids"=>kids,"MediaBox"=>vec![0.into(),0.into(),400.into(),500.into()],"Resources"=>dictionary!{"Font"=>dictionary!{"F"=>font,"D"=>dictionary!{"Type"=>"Font","Subtype"=>"Type1","BaseFont"=>"Helvetica","Encoding"=>dictionary!{"Type"=>"Encoding","BaseEncoding"=>"WinAnsiEncoding","Differences"=>vec![65.into(),"Euro".into()]}},"M"=>dictionary!{"Type"=>"Font","Subtype"=>"Type1","BaseFont"=>"Courier"},"C"=>cid},"XObject"=>dictionary!{"Im"=>image,"Form"=>form}}}.into());
     let root = d.add_object(dictionary! {"Type"=>"Catalog","Pages"=>pages});
     d.trailer.set("Root", root);
     let mut v = vec![];
@@ -144,4 +144,28 @@ fn monospaced_listing() {
         d.to_markdown()
             .contains("```\nlet n = 1;\nlet x = n;\nreturn x;\n```")
     )
+}
+#[test]
+fn inline_bitmap_and_differences() {
+    let b = pdf(&["BI /W 1 /H 1 /CS /RGB /BPC 8 ID abc EI BT /D 10 Tf 10 410 Td (A) Tj ET"]);
+    let d = parse("pdf", &b).unwrap();
+    assert_eq!(d.assets.len(), 1);
+    assert_eq!(d.pages[0].cells[0].text, "€");
+}
+#[test]
+fn rotated_crop() {
+    let mut doc = Document::load_mem(&pdf(&["BT /F 10 Tf 50 200 Td (Label) Tj ET"])).unwrap();
+    let id = doc.get_pages()[&1];
+    let p = doc.get_object_mut(id).unwrap().as_dict_mut().unwrap();
+    p.set("Rotate", 90);
+    p.set(
+        "CropBox",
+        vec![20.into(), 100.into(), 380.into(), 420.into()],
+    );
+    let mut b = vec![];
+    doc.save_to(&mut b).unwrap();
+    let d = parse("pdf", &b).unwrap();
+    let p = &d.pages[0];
+    assert_eq!((p.width, p.height), (320., 360.));
+    assert_eq!(p.cells[0].bbox[1], 30.);
 }

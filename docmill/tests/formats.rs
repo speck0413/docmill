@@ -48,3 +48,19 @@ fn nested_style_and_definition_link() {
     let m=read("html","<p><b><strong>Hey</strong></b></p><dl><dt><code><a href='a_b'>x_y</a></code></dt><dd>test</dd></dl>").to_markdown();
     assert_eq!(m, "**Hey**\n\n- [**x\\_y**](a_b)\n    - test")
 }
+#[test]
+fn local_image_output() {
+    let dir = std::env::temp_dir().join(format!("docmill-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    image::RgbImage::new(3, 4).save(dir.join("a.png")).unwrap();
+    let path = dir.join("Test A.md");
+    std::fs::write(&path, "![alt](a.png)\n\n![alt](https://example.org/b.png)").unwrap();
+    let doc = docmill::convert(&path).unwrap();
+    let p = doc.write(dir.join("out")).unwrap();
+    assert_eq!(doc.assets.len(), 1);
+    assert_eq!(doc.warnings.len(), 1);
+    let m = std::fs::read_to_string(&p).unwrap();
+    assert!(m.contains("Test%20A_assets/image_000000.png"));
+    assert!(p.parent().unwrap().join(&doc.assets[0].path).exists());
+    std::fs::remove_dir_all(dir).unwrap()
+}
