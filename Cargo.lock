@@ -407,7 +407,7 @@ dependencies = [
 
 [[package]]
 name = "docmill"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "ab_glyph_rasterizer",
  "anyhow",
@@ -450,7 +450,7 @@ dependencies = [
 
 [[package]]
 name = "docmill-cli"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -463,7 +463,7 @@ dependencies = [
 
 [[package]]
 name = "docmill-library"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "crc32fast",
  "docmill",

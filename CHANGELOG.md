@@ -1,6 +1,10 @@
 # Changelog
 
-## 0.2.1
+## 0.3.0
+
+All crates (docmill, docmill-cli, docmill-library, docmill-battery) now
+share the workspace version. The unreleased 0.2.1 work is part of this
+release.
 
 ### Added
 
@@ -17,6 +21,38 @@
   [CLI guide](README.md#searchable-attachment-libraries).
 - Recovery, concurrent access, corpus coverage and known-answer tests,
   with an optional isolated search and read benchmark.
+- PDF figures follow painted arrows to block labels, waveform lanes and
+  measured edges, keep numbered terminal associations and pair stacked or
+  inline component values by unit and position.
+- The development battery generates seeded PDF booklets and scores
+  geometry, cells, continuation tables, curves, arrows and pin links.
+- PDFs encrypted with an empty user password open without a password.
+
+### Fixed
+
+- CID fonts: codes are sized by the CMap codespace bytes, predefined CJK
+  encodings and collections (GB1, Japan1, CNS1, Korea1) decode through
+  embedded CMaps, ToUnicode ranges handle surrogate pairs and mixed code
+  lengths, `.notdef` fillers no longer count as text, and an unknown
+  encoding CMap fails per page instead of guessing characters.
+- Every page without a text layer is reported again as
+  `page N: no extractable text`.
+- Figure boxes use an image's drawn bounds rather than its padded render
+  window. In the full build the layout model's pictures are kept;
+  vector heuristics only split or add drawings it missed, and drawings
+  inside ruled frames stay pictures.
+- Inset drawings, vector networks, tiled images, framed sheets, repeated
+  plot frames, segmented register rails, linked footers, dotted contents,
+  tracked words, faux-bold overprints and painted grid boundaries.
+- HTML honors declared encodings and keeps inline and definition-list
+  structure; worksheets keep merged titles; slide notes are opt-in.
+- Tests and the battery find optional external data only through
+  `DOCMILL_*` variables and skip it when unset.
+
+### Changed
+
+- Continued tables keep only the rows printed on their own page; the
+  preceding page's header is no longer repeated, matching Docling.
 
 ## 0.2.0
 
