@@ -6,6 +6,7 @@ struct Part {
     y: f32,
     size: f32,
     bold: bool,
+    mono: bool,
     link: Option<String>,
     t: String,
 }
@@ -18,6 +19,7 @@ impl Part {
             end,
             y: (top + bottom) / 2.,
             size: c.size,
+            mono: f.contains("mono") || f.contains("courier") || f.contains("consolas"),
             bold: f.contains("bold") || f.contains("black") || f.contains("heavy"),
             t: c.text.clone(),
             link: c.hyperlink.clone(),
@@ -28,6 +30,7 @@ impl Part {
             self.t.push(' ')
         }
         self.bold &= b.bold;
+        self.mono &= b.mono;
         if self.link != b.link {
             self.link = None
         }
@@ -105,6 +108,37 @@ fn unique(coords: &mut Vec<f32>) {
 }
 // Join fragmented strokes before looking for parallel row boundaries.
 // A table needs at least two populated columns and two populated rows.
+fn expand_spans(grid: &mut [Vec<String>], xs: &[f32], bounds: &[f32], strokes: &[[f32; 4]]) {
+    // Repeat a single centered value where a partial horizontal line leaves
+    // the column open. Never infer through another occupied cell.
+    for (j, pair) in xs.windows(2).enumerate() {
+        let mid = (pair[0] + pair[1]) * 0.5;
+        let mut from = 0;
+        for end in 1..=grid.len() {
+            if end < grid.len()
+                && !strokes
+                    .iter()
+                    .any(|[x, y, a, _]| *x <= mid && mid <= *a && (*y - bounds[end]).abs() < 1.5)
+            {
+                continue;
+            }
+            let span = &mut grid[from..end];
+            from = end;
+            if span.len() > 1 && span.len() <= 24 {
+                let mut values = span.iter().map(|row| &row[j]).filter(|v| !v.is_empty());
+                if let Some(t) = values.next()
+                    && values.next().is_none()
+                    && t.len() < 96
+                {
+                    let t = t.clone();
+                    for r in span {
+                        r[j].clone_from(&t)
+                    }
+                }
+            }
+        }
+    }
+}
 fn grids(parts: &mut Vec<Part>, rules: &[[f32; 4]], out: &mut Vec<Placed>) {
     // Cluster coincident x positions. Many producers stroke each cell separately.
     let mut vertical: Vec<_> = rules
@@ -213,6 +247,23 @@ fn grids(parts: &mut Vec<Part>, rules: &[[f32; 4]], out: &mut Vec<Placed>) {
             }
             let inside = |p: &Part| p.y >= top && p.y < bottom && p.x >= left - 1. && p.x < right;
             let rows = lines(parts.iter().filter(|p| inside(p)).cloned().collect());
+            if rows.len() >= 3
+                && rows.iter().filter(|r| r.iter().any(|p| p.mono)).count() * 2 > rows.len()
+                && xs.len() == 3
+            {
+                out.push((
+                    top,
+                    Block::Code(
+                        String::new(),
+                        rows.iter()
+                            .map(|r| flatten(r).t)
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    ),
+                ));
+                parts.retain(|p| !inside(p));
+                continue;
+            }
             let mut grid = vec![vec![String::new(); xs.len() - 1]; bounds.len() - 1];
             for row in rows {
                 let ri = bounds.partition_point(|v| *v <= row[0].y) - 1;
@@ -227,10 +278,14 @@ fn grids(parts: &mut Vec<Part>, rules: &[[f32; 4]], out: &mut Vec<Placed>) {
                     join(&mut grid[ri][col], &p.t);
                 }
             }
+            if grid.iter().flatten().filter(|t| !t.is_empty()).count() * 3
+                < grid.len() * (xs.len() - 1)
+            {
+                continue;
+            }
+            expand_spans(&mut grid, &xs, bounds, &joined);
             grid.retain(|r| r.iter().any(|v| !v.is_empty()));
             if grid.len() >= 2
-                && grid.iter().flatten().filter(|t| !t.is_empty()).count() * 5
-                    >= grid.len() * (xs.len() - 1)
                 && grid
                     .iter()
                     .any(|r| r.iter().filter(|v| !v.is_empty()).count() > 1)
@@ -305,6 +360,29 @@ fn flow(rows: Vec<Vec<Part>>, base: f32, out: &mut Vec<Block>) {
     while i < rows.len() {
         let row = &rows[i];
         let mut end = i + 1;
+        if row.iter().all(|p| p.mono) {
+            while end < rows.len()
+                && rows[end].iter().all(|p| p.mono)
+                && rows[end][0].y > rows[end - 1][0].y
+                && rows[end][0].y - rows[end - 1][0].y < base * 2.5
+            {
+                end += 1
+            }
+            if end - i >= 3 {
+                out.push(Block::Code(
+                    String::new(),
+                    rows[i..end]
+                        .iter()
+                        .map(|r| flatten(r).t)
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                ));
+                i = end;
+                prev = None;
+                continue;
+            }
+            end = i + 1;
+        }
         if row.len() >= 2 && row.len() < 32 && !row[0].t.starts_with('•') {
             while end < rows.len()
                 && rows[end].len() == row.len()

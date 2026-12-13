@@ -15,7 +15,7 @@ fn pdf(contents: &[&str]) -> Vec<u8> {
             dictionary! {"Type"=>"Page","Parent"=>pages,"Contents"=>stream},
         )));
     }
-    d.objects.insert(pages,dictionary!{"Type"=>"Pages","Count"=>kids.len() as i64,"Kids"=>kids,"MediaBox"=>vec![0.into(),0.into(),400.into(),500.into()],"Resources"=>dictionary!{"Font"=>dictionary!{"F"=>font,"C"=>cid},"XObject"=>dictionary!{"Im"=>image,"Form"=>form}}}.into());
+    d.objects.insert(pages,dictionary!{"Type"=>"Pages","Count"=>kids.len() as i64,"Kids"=>kids,"MediaBox"=>vec![0.into(),0.into(),400.into(),500.into()],"Resources"=>dictionary!{"Font"=>dictionary!{"F"=>font,"M"=>dictionary!{"Type"=>"Font","Subtype"=>"Type1","BaseFont"=>"Courier"},"C"=>cid},"XObject"=>dictionary!{"Im"=>image,"Form"=>form}}}.into());
     let root = d.add_object(dictionary! {"Type"=>"Catalog","Pages"=>pages});
     d.trailer.set("Root", root);
     let mut v = vec![];
@@ -64,7 +64,7 @@ fn ruled_and_aligned() {
 fn short_vertical_rules_and_partial_row() {
     let d=parse("pdf",&pdf(&["10 400 200 60 re 110 400 m 110 420 l 110 420 m 110 440 l 110 440 m 110 460 l 10 440 m 210 440 l 110 420 m 210 420 l S BT /F 10 Tf 20 445 Td (Name) Tj 100 0 Td (Qty) Tj -100 -30 Td (Bee) Tj 100 10 Td (20) Tj 0 -20 Td (30) Tj ET"])).unwrap();
     assert!(
-        matches!(&d.pages[0].blocks[0],Block::Table(r) if r.len()==3&&r[1][1]=="20"&&r[2][1]=="30"),
+        matches!(&d.pages[0].blocks[0],Block::Table(r) if r.len()==3&&r[1][1]=="20"&&r[2][1]=="30"&&r[1][0]=="Bee"&&r[2][0]=="Bee"),
         "{:?}",
         d.pages[0].blocks
     );
@@ -125,4 +125,23 @@ fn annotations_and_palette() {
             .as_raw(),
         &[0, 200, 0]
     );
+}
+#[test]
+fn columns_are_read_down_before_across() {
+    let bytes = pdf(&[
+        "BT /F 9 Tf 10 425 Td (Left first sentence in the book) Tj 200 0 Td (Right first sentence in the book) Tj -200 -14 Td (Left second sentence is longer) Tj 200 0 Td (Right second sentence is longer) Tj -200 -14 Td (Left third sentence wraps here) Tj 200 0 Td (Right third sentence wraps here) Tj ET",
+    ]);
+    let m = parse("pdf", &bytes).unwrap().to_markdown();
+    assert!(
+        m.find("Left third").unwrap() < m.find("Right first").unwrap(),
+        "{m}"
+    )
+}
+#[test]
+fn monospaced_listing() {
+    let d=parse("pdf",&pdf(&["BT /M 10 Tf 10 420 Td (let n = 1;) Tj 0 -12 Td (let x = n;) Tj 0 -12 Td (return x;) Tj ET"])).unwrap();
+    assert!(
+        d.to_markdown()
+            .contains("```\nlet n = 1;\nlet x = n;\nreturn x;\n```")
+    )
 }
