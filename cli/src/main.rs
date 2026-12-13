@@ -2,8 +2,10 @@ use anyhow::{Context, Result, bail};
 use docmill::{ImageMode, Output};
 use std::{env, fs, path::Path};
 mod eval;
+mod library;
 const HELP: &str = "docmill convert <file> [options]
 docmill eval <REFERENCE> [-o EVAL.md]
+docmill lib <file> add|list|search|read|raw|rm [--json]   See docmill lib --help
 docmill --version
 
 Conversion options
@@ -20,6 +22,7 @@ Conversion options
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match &args[..] {
+        [cmd, rest @ ..] if cmd == "lib" => library::run(rest),
         [cmd, flag]
             if (cmd == "convert" || cmd == "eval") && (flag == "--help" || flag == "-h") =>
         {
