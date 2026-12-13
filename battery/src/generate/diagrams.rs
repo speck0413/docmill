@@ -812,3 +812,77 @@ pub(super) fn passives(p: &mut Plate, r: &mut Rng) {
     }
     p.figure(f);
 }
+
+pub(super) fn vertical(p: &mut Plate, r: &mut Rng) {
+    let mut f = Figure {
+        rect: [67., 164., 544., 505.],
+        ..Default::default()
+    };
+    for j in 0..3 {
+        let x = 67. + j as f32 * 174.;
+        let mid = x + 58.;
+        let down = r.int(2) == 0;
+        for (k, y) in [164., 420.].into_iter().enumerate() {
+            p.rect(x, y, 129., 85.);
+            let a = format!("Module {}", 1 + j * 2 + k);
+            p.label(x + 36., y + 46., &a);
+            f.labels.push(a);
+        }
+        let signal = format!("BUS{}", j + r.int(8) * 3);
+        p.label(mid + r.range(5., 18.), 334., &signal);
+        let target = f.labels[f.labels.len() - 2 + usize::from(down)].clone();
+        f.links.push(vec!["signal".into(), signal.clone(), target]);
+        f.labels.push(signal);
+        let (tip, d, src) = if down {
+            (420., 1., 249.)
+        } else {
+            (249., -1., 420.)
+        };
+        let base = tip - d * r.range(6., 10.);
+        p.line(mid, src, mid, base);
+        p.raw(&format!(
+            "{} {base} m {mid} {tip} l {} {base} l h f",
+            mid - 4.,
+            mid + 4.
+        ));
+    }
+    p.figure(f);
+}
+
+pub(super) fn periods(p: &mut Plate, r: &mut Rng) {
+    let mut f = Figure {
+        rect: [64., 180., 542., 428.],
+        ..Default::default()
+    };
+    let edges = [118., 246., 371., 542.];
+    let gap = r.range(18., 28.);
+    for k in 0..2 {
+        let y = 180. + k as f32 * 163.;
+        for (i, xx) in edges.windows(2).enumerate() {
+            let (l, u) = (xx[0], xx[1]);
+            let center = (l + u) * 0.5;
+            let text = format!("Cycle {}", i + k * 3);
+            let dy = y + 22.;
+            p.text("H", 9., center - 15., dy + 3., &text);
+            for (x, d) in [(l, 1.), (u, -1.)] {
+                p.line(x, y, x, y + 36.);
+                let base = x + 6. * d;
+                p.line(base, dy, center - gap * d, dy);
+                p.raw(&format!(
+                    "{x} {dy} m {base} {} l {base} {} l h f",
+                    dy - 2.5,
+                    dy + 2.5
+                ));
+            }
+            f.spans.push((text.clone(), l, u));
+            f.labels.push(text);
+        }
+        let top = y + 49.;
+        let b = y + 85.;
+        let sig = format!("Q{}", k + r.int(12) * 2);
+        p.label(64., y + 72., &sig);
+        f.labels.push(sig);
+        p.raw(&format!("104 {b} m 118 {b} l 118 {top} l 246 {top} l 246 {b} l 371 {b} l 371 {top} l 542 {top} l S"));
+    }
+    p.figure(f)
+}
