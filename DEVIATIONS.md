@@ -46,6 +46,14 @@ For consumers that split runs, `--pdf-spacing docling` restores spaces
 around raised numeric runs between letters. The rule is geometric. It does
 not replace literal strings elsewhere in the document.
 
+Subscripts follow the native spelling with the runs joined. For example,
+the identifiers often written `t_LOW` and `C_IN` appear as `tLOW` and
+`CIN` when the PDF uses vertical placement alone. This keeps a signal
+searchable by the same spelling in its table and diagram. Literal
+underscores in the source remain underscores, escaped in Markdown.
+Raised digits in a bus name yield `I2C`. Raised powers such as `2^5`
+use an explicit caret to distinguish them from a two-digit number.
+
 ## TMP102 page 4, section 5.1
 
 The raw header `MIN MAX` is a single column. The source has separate
