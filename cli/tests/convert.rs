@@ -1,4 +1,33 @@
 use std::{fs, process::Command};
+
+#[test]
+fn describe_index_and_version_without_opening_an_input() {
+    let run = |args: &[&str]| {
+        let result = Command::new(env!("CARGO_BIN_EXE_docmill"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{args:?}");
+        String::from_utf8(result.stdout).unwrap()
+    };
+    for args in [&["--help"][..], &["convert", "--help"], &["convert", "-h"]] {
+        let help = run(args);
+        for flag in [
+            "--index",
+            ".index.json",
+            "--strict-docling",
+            "--page-markers",
+        ] {
+            assert!(help.contains(flag), "{args:?}: {flag}");
+        }
+    }
+    assert!(run(&["eval", "--help"]).contains("docmill eval"));
+    assert_eq!(
+        run(&["--version"]).trim(),
+        concat!("docmill ", env!("CARGO_PKG_VERSION"))
+    );
+}
+
 #[test]
 fn export_and_replay() {
     let dir = std::env::temp_dir().join(format!("docmill-exports-{}", std::process::id()));

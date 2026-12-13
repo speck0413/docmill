@@ -2,10 +2,30 @@ use anyhow::{Context, Result, bail};
 use docmill::{ImageMode, Output};
 use std::{env, fs, path::Path};
 mod eval;
-const HELP: &str = "usage: docmill convert <file> [--to md|json|text] [--index] [--strict-docling] [--compact-tables] [--page-markers] [--from docling-json] [--pdf-spacing native|docling] [--image-export-mode placeholder|referenced|embedded] [-o <dir>] | docmill eval <REFERENCE> [-o EVAL.md]";
+const HELP: &str = "docmill convert <file> [options]
+docmill eval <REFERENCE> [-o EVAL.md]
+docmill --version
+
+Conversion options
+  -o, --output <dir>          Write to this directory (default .)
+  --to md|json|text           Select output format (default md)
+  --image-export-mode <mode>  Use embedded (default), referenced or placeholder
+  --index                     Write <stem>.index.json beside Markdown
+  --page-markers              Insert page comments in Markdown
+  --compact-tables            Trim Markdown table padding
+  --strict-docling            Omit additional PDF figure labels
+  --pdf-spacing native|docling
+                              Join raised digits (default) or separate them
+  --from docling-json         Replay a saved DoclingDocument";
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match &args[..] {
+        [cmd, flag]
+            if (cmd == "convert" || cmd == "eval") && (flag == "--help" || flag == "-h") =>
+        {
+            println!("{HELP}");
+            Ok(())
+        }
         [cmd, path, options @ ..] if cmd == "convert" => {
             let mut out = Path::new(".");
             let mut format = Output::Markdown;
@@ -167,8 +187,12 @@ fn main() -> Result<()> {
         [cmd, root, opt, out] if cmd == "eval" && opt == "-o" => {
             eval::run(Path::new(root), Path::new(out))
         }
-        [cmd] if cmd == "--help" => {
+        [cmd] if cmd == "--help" || cmd == "-h" => {
             println!("{HELP}");
+            Ok(())
+        }
+        [cmd] if cmd == "--version" || cmd == "-V" => {
+            println!("docmill {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
         _ => bail!(HELP),
