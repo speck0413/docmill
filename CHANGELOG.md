@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.2.1
+
+### Added
+
+- [docmill-library](library/FORMAT.md) stores original attachments,
+  agent-profile Markdown, navigation indexes and structural chunks in one
+  crash-recoverable file per collection. Optional path references are
+  checked against the original size and SHA-256.
+- Bounded BM25 search handles engineering identifiers, joined and separated
+  units, micro and ohm symbols, and superscripts. Results cite pages,
+  headings and Markdown lines. Capped reads select pages, lines, tables,
+  figures or chunks. A retrieval trait supports external ranking.
+- `docmill lib FILE add|list|search|read|raw|rm` supports text and JSON.
+  See the [embedding example](library/examples/collection.rs) and
+  [CLI guide](README.md#searchable-attachment-libraries).
+- Recovery, concurrent access, corpus coverage and known-answer tests,
+  with an optional isolated search and read benchmark.
+
 ## 0.2.0
 
 ### Added

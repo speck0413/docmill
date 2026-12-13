@@ -1,14 +1,15 @@
 # docmill
 
 A Rust library and CLI for converting local attachments to Markdown, JSON, text and PNG
-assets offline. The default PDF pipeline uses geometric layout heuristics.
+assets offline. Keep a topic's originals and search index in one
+[attachment library](#searchable-attachment-libraries). The default PDF pipeline uses geometric layout heuristics.
 The optional full build adds neural layout and table recognition. See [the design](PLAN.md), [measurements](EVAL.md),
 [dependencies](DEPENDENCIES.md) and [attribution](NOTICE).
 
 ## Use
 
 Build from the locked offline cache with `cargo build --release --offline --locked`.
-Replace `docling FILE` with `docmill convert FILE`. The CLI accepts one local
+Replace `docling FILE` with `docmill convert FILE`. The convert command accepts one local
 source and one output format per invocation. Use `docmill convert --help`
 to list the options and `docmill --version` to check the release.
 
@@ -57,6 +58,133 @@ docmill convert saved.json --from docling-json --to md --image-export-mode place
 Use an embedded-image JSON source to regenerate referenced assets. JSON
 replay never opens external image URLs or paths. Use trusted graphs of the
 supported schema version. The reader does not validate arbitrary JSON.
+
+## Searchable attachment libraries
+
+Keep one `.dml` file per chat or topic. `docmill lib` embeds the original
+attachments and caches their agent Markdown, [navigation index](INDEX.md)
+and searchable chunks. It works offline with the default build. Search
+uses BM25 without model weights. See the [v1 format](library/FORMAT.md)
+and the [runnable Rust example](library/examples/collection.rs).
+
+Try a small collection in a fresh directory.
+
+```sh
+printf 'Signal,Standby current\nSENSE_EN,35µA\nADC_EN,120µA\n' > limits.csv
+docmill lib topic.dml add limits.csv
+docmill lib topic.dml list --json
+docmill lib topic.dml search '35 uA' --kind table
+docmill lib topic.dml read 1 --chunk 1 --max-bytes 2048 --json
+docmill lib topic.dml read 1 --table '#/tables/0'
+docmill lib topic.dml raw 1 -o recovered.csv
+docmill lib topic.dml rm 1
+```
+
+`add` creates a missing collection. Each attachment gets a new integer ID.
+Names may repeat. `--name NAME` changes the display name. `--max-bytes N`
+and `--max-pages N` set input limits. Both path and byte inputs convert the
+exact attachment bytes without following local image paths. Use
+`--by-reference` only for a durable local file. The collection then records
+its absolute path, size and SHA-256. Cached search and reading still work if
+it moves. Extraction requires the original path to match the saved digest.
+
+Use `docmill lib --help` for syntax. Plain results put the page before the
+document ID, line range, chunk ID and score. Search accepts `--doc ID`,
+`--pages A-B`, `--kind text|table|figure` and `--limit N` (default 5).
+For example, `docmill lib chat.dml search 'GPIO_A0' --pages 3-12 --json`
+returns an array of hits. Use the returned `doc_id` and `chunk_id` with
+`read ID --chunk C`. A searchable table chunk repeats the header. A figure
+chunk includes its caption and the label rows extracted from the source.
+
+- `read ID` accepts one of `--page P`, `--lines A-B`, `--chunk C`,
+  `--table T` or `--figure F`. Pages, lines and chunks start at one.
+  Ranges include both endpoints. Table and figure IDs use the index's
+  `#/tables/0` and `#/pictures/0` forms or the zero-based suffix.
+  `--max-bytes` defaults to 4096 and rounds down to complete UTF-8.
+- `raw ID` writes exact bytes to stdout. `-o PATH` streams to a new file.
+  Extraction verifies SHA-256. No existing output path is overwritten.
+- `rm ID` removes the document from the live directory and search
+  statistics. **Old commits and original bytes remain in the file.**
+  To exclude that history, build a fresh collection from the desired
+  attachments. Treat collections as private, trusted files. Keep a
+  collection on a local filesystem with reliable locking and sync.
+
+### Machine-readable CLI
+
+Every command supports `--json`. Read one JSON value from stdout on
+success. A failure exits nonzero and reports `{"error":"..."}` on stderr.
+`add` returns document metadata and `list` an array of the same objects.
+A search hit includes `doc_id`, `name`, `chunk_id`, `kind`, nullable
+`item_id`, `page`, `first_line`, `last_line`, `heading_path`, `snippet`
+and `score`. A read returns `doc_id`, `page`, `first_line`, `last_line`,
+`text` and `truncated`. The range still describes the full selection.
+`raw` returns `doc_id` with `base64` or, with `-o`, `path`.
+`rm` returns `{"removed":1}` for ID 1.
+
+A caller can search and read without bindings. This example assumes
+`topic.dml` still contains the sample attachment.
+
+```python
+import json
+import subprocess
+
+def library(*args):
+    return json.loads(subprocess.check_output(
+        ["docmill", "lib", "topic.dml", *map(str, args), "--json"]
+    ))
+
+for hit in library("search", "35 uA", "--limit", 3):
+    part = library("read", hit["doc_id"], "--chunk", hit["chunk_id"])
+    print(hit["name"], part["page"], part["text"])
+```
+
+### Linking the collection crate
+
+Add `docmill-library = { path = "/path/to/docmill/library" }` to the
+caller's dependencies. The crate and converter inherit the workspace
+version. The following assumes `topic.dml` already exists.
+
+```rust
+use docmill_library::{AddOptions, Library, Read, SearchOptions};
+
+fn attach(bytes: &[u8]) -> docmill_library::Result<()> {
+    let lib = Library::open("topic.dml")?;
+    let doc = lib.add_bytes(bytes, "manual.pdf", &AddOptions::default())?;
+    let opts = SearchOptions { doc: Some(doc.id), ..Default::default() };
+    for hit in lib.search("ALERT/RDY", &opts)? {
+        let passage = lib.read(hit.doc_id, Read::Chunk(hit.chunk_id), 2048)?;
+        println!("p{}  {}", hit.page, passage.text);
+    }
+    Ok(())
+}
+```
+
+Use `Library::create` for a new file, `add_path` for a local input or
+`add(Source::Path(path), display_name, &options)` to set its display name.
+`AddOptions` accepts a page-progress callback, a shared atomic cancellation
+flag and input limits. Cancellation before publication returns
+`Error::Cancelled`. Each operation reads a committed snapshot. Readers
+can share a handle while a writer adds documents.
+
+`info` and `list` expose metadata. `markdown`, `index` and `raw` load the
+corresponding full value for one document. `materialize` streams an
+original to a new path. Search and capped reads use bounded buffers.
+Ingestion still needs memory for one conversion. An external ranker can
+implement `Retriever` and call `resolve_hit` to turn a document ID, chunk
+ID and score into the same citation and snippet.
+
+```sh
+cargo run --offline --locked --release -p docmill-library --example collection
+cargo run --offline --locked --release -p docmill-library --example collection -- chat.dml input.pdf 'I²C'
+DOCMILL_BENCH=1 cargo test --offline --locked --release -p docmill-library --test corpus -- --nocapture
+cargo test --offline --locked --release -p docmill-library --test durability -- --include-ignored
+```
+
+The corpus test skips when the external originals are absent. It checks
+chunk and page coverage, raw bytes, table and figure IDs and 45
+[known-answer queries](library/tests/corpus.rs). `DOCMILL_BENCH=1` also
+runs a separate process for latency and, on Linux, peak RSS. The extra
+durability test crosses two directory growth boundaries.
 
 ## Rust library
 

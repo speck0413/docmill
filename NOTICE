@@ -52,6 +52,12 @@ SOFTWARE.
 
 Both builds
 
+The collection format and retrieval implementation use miniz_oxide
+(MIT OR Zlib OR Apache-2.0), crc32fast, sha2, serde, serde_json, thiserror
+and base64 (each MIT OR Apache-2.0) and unicode-normalization under the
+terms below. The synthetic PDF tests use lopdf (MIT). See DEPENDENCIES.md
+for versions and the complete license inventory.
+
 Hayro PDFium fonts
 Copyright 2014 PDFium Authors. All rights reserved.
 Original code copyright 2014 Foxit Software Inc. http://www.foxitsoftware.com
