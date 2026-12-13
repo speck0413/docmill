@@ -1,6 +1,5 @@
 pub(super) mod captions;
 mod contents;
-mod continuations;
 mod equations;
 mod labels;
 pub(super) use equations::equation_fractions;
@@ -626,7 +625,6 @@ pub(super) fn assemble(
         .map_or(10., |(k, _)| k as f32)
         .max(1.);
     let count = cs.len();
-    let rails = cs.iter().map(continuations::Rails::new).collect::<Vec<_>>();
     // A running chapter title can vary across the book. Near the outer
     // edge, repeated placement in a section is sufficient evidence.
     let running = |cell: &Cell, height: f32| {
@@ -715,7 +713,6 @@ pub(super) fn assemble(
             options.completed(d.pages.len(), count)?;
         }
     }
-    continuations::carry_headers(&mut d.pages, &rails);
     if !d.strict_docling {
         for page in d.pages.iter_mut().filter(|p| p.no_text) {
             let n = page.number.expect("PDF page");

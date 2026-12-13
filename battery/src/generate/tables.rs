@@ -113,7 +113,12 @@ pub(super) fn limits(p: &mut Plate, r: &mut Rng, group: bool) {
 pub(super) fn continuation(p: &mut Plate, variant: u64, part: usize) {
     let head = part != 2;
     let headers = ["Pin", "Description", "Function", "Reset"];
-    let mut grid = vec![headers.map(str::to_string).to_vec()];
+    // A continuation page prints no header. Its table starts with the
+    // first data row, as in Docling; the header is not repeated.
+    let mut grid = vec![];
+    if head {
+        grid.push(headers.map(str::to_string).to_vec());
+    }
     let xs = [45., 115., 329., 455., 566.];
     let start = [403., 84., 82.][part];
     let rows = [9usize, 17, 6][part];
@@ -160,7 +165,7 @@ pub(super) fn continuation(p: &mut Plate, variant: u64, part: usize) {
             }
         }
     }
-    // A carried header is source text on the preceding page.
+    // The header words are source text on the first page only.
     for h in headers {
         p.word(h)
     }
@@ -388,10 +393,11 @@ pub(super) fn events(p: &mut Plate, r: &mut Rng, part: usize) {
         335.
     };
     let bottom = top + height;
-    let mut grid = vec![strings(&["Field", "Description", "Access", "Initial"])];
-    for t in &grid[0] {
+    let headers = strings(&["Field", "Description", "Access", "Initial"]);
+    for t in &headers {
         p.word(t)
     }
+    let mut grid = if part == 0 { vec![headers] } else { vec![] };
     for a in x {
         p.line(a, top, a, bottom)
     }

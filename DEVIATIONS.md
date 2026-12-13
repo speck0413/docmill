@@ -143,10 +143,10 @@ approach keeps the plotted scale on ADS1115 page 23 and the displayed
 thermal equation on TPS22916 page 20 in text. Expressions have a
 plain-text rendering with no symbolic evaluation.
 
-On RP2350 pages 19 and 542 the preceding page supplies the column
-headings. Matching table edges and consecutive row identifiers let docmill
-repeat the header while retaining the first data row. Table fragments
-remain on their own pages. Resolved spanning cells may repeat across
+A table continued on a page without a printed header keeps exactly the
+rows that page prints, as in Docling: the first data row stays a data row
+and the preceding page's header is not repeated. Table fragments remain on
+their own pages. Resolved spanning cells may repeat across
 covered positions, including the register-bit label on TMP102 page 16.
 The grid on ADS1115 page 42 includes the last populated band even where
 the bottom border is split into segments.
