@@ -438,49 +438,63 @@ fn grids(parts: &mut Vec<Part>, rules: &[[f32; 4]], out: &mut Vec<Placed>) {
         }
     }
 }
-fn order(rows: Vec<Vec<Part>>, width: f32) -> Vec<Vec<Part>> {
-    let mid = width / 2.;
-    let mut out = vec![];
-    let mut left = vec![];
-    let mut right = vec![];
-    fn drain(out: &mut Vec<Vec<Part>>, left: &mut Vec<Vec<Part>>, right: &mut Vec<Vec<Part>>) {
-        let prose =
-            |rs: &Vec<Vec<Part>>| rs.iter().filter(|r| flatten(r).t.len() > 25).count() >= 3;
-        if !(prose(left) && prose(right)) {
-            left.append(right);
-            left.sort_by(|a, b| a[0].y.total_cmp(&b[0].y));
-            let mut joined: Vec<Vec<Part>> = vec![];
-            for row in left.drain(..) {
-                if let Some(prev) = joined.last_mut()
-                    && (prev[0].y - row[0].y).abs() < 1.
-                {
-                    prev.extend(row)
-                } else {
-                    joined.push(row)
-                }
-            }
-            out.append(&mut joined);
-        } else {
-            out.append(left);
-            out.append(right)
-        }
-    }
-    for r in rows {
-        if r.iter().any(|p| p.x < mid - 2. && p.end > mid + 2.) {
-            drain(&mut out, &mut left, &mut right);
-            out.push(r)
-        } else {
-            let k = r.partition_point(|p| p.x < mid);
-            if k > 0 {
-                left.push(r[..k].to_vec())
-            }
-            if k < r.len() {
-                right.push(r[k..].to_vec())
+// Build line groups before graph traversal. An isolated wide space can
+// belong to an aligned table. Repeated long runs on both sides of a
+// gutter are stronger evidence for independent columns.
+fn order(rows: Vec<Vec<Part>>, width: f32, height: f32, rules: &[[f32; 4]]) -> Vec<Vec<Part>> {
+    let mut gutters = vec![];
+    for r in &rows {
+        for pair in r.windows(2) {
+            if pair[0].t.len() > 25
+                && pair[1].t.len() > 25
+                && pair[1].x - pair[0].end > width * 0.025
+            {
+                gutters.push((pair[0].end, pair[1].x));
             }
         }
     }
-    drain(&mut out, &mut left, &mut right);
-    out
+    let gutter = gutters
+        .iter()
+        .map(|&(_, x)| x - 2.)
+        .max_by_key(|&x| gutters.iter().filter(|&&(l, r)| l < x && x < r).count())
+        .filter(|&x| gutters.iter().filter(|&&(l, r)| l < x && x < r).count() >= 3);
+    let mut groups: Vec<(Vec<Vec<Part>>, [f32; 4])> = vec![];
+    for mut r in rows {
+        let cut = gutter.map_or(r.len(), |x| r.partition_point(|p| p.x < x));
+        let right = if cut > 0 && cut < r.len() && r[cut - 1].end < gutter.unwrap() {
+            r.split_off(cut)
+        } else {
+            vec![]
+        };
+        for line in [r, right] {
+            if line.is_empty() {
+                continue;
+            }
+            let p = &line[0];
+            let bounds = [
+                p.x,
+                p.y - p.size * 0.4,
+                line.last().unwrap().end,
+                p.y + p.size * 0.4,
+            ];
+            if let Some((group, rect)) = groups.iter_mut().rev().take(3).find(|(_, b)| {
+                (p.x - b[0]).abs() < 3.
+                    && bounds[1] >= b[3] - 1.
+                    && bounds[1] - b[3] < p.size
+                    && gutter.is_none_or(|x| (b[2] < x) == (bounds[2] < x))
+            }) {
+                *rect = figures::union(*rect, bounds);
+                group.push(line);
+            } else {
+                groups.push((vec![line], bounds))
+            }
+        }
+    }
+    let boxes = groups.iter().map(|v| v.1).collect::<Vec<_>>();
+    reading::order(&boxes, width, height, rules)
+        .into_iter()
+        .flat_map(|i| std::mem::take(&mut groups[i].0))
+        .collect()
 }
 fn marker(t: &str) -> Option<(&str, &str)> {
     let (first, rest) = t.split_once(' ')?;
@@ -530,10 +544,11 @@ fn flow(rows: Vec<Vec<Part>>, base: f32, out: &mut Vec<Block>) {
                 && rows[end].len() == row.len()
                 && rows[end][0].y > rows[end - 1][0].y
                 && rows[end][0].y - rows[end - 1][0].y < base * 3.
-                && rows[end]
-                    .iter()
-                    .zip(row)
-                    .all(|(a, b)| (a.x - b.x).abs() < 3. || (a.end - b.end).abs() < 3.)
+                && rows[end].iter().zip(row).all(|(a, b)| {
+                    (a.x - b.x).abs() < 3.
+                        || (a.end - b.end).abs() < 3.
+                        || (a.x + a.end - b.x - b.end).abs() < 6.
+                })
             {
                 end += 1
             }
@@ -671,10 +686,18 @@ pub(super) fn assemble(d: &mut Document, cs: Vec<Canvas>, pdf: Option<&RenderPdf
             while let Some(r) = rows.next_if(|r| r[0].y < y) {
                 band.push(r)
             }
-            flow(order(band, page.width), base, &mut page.blocks);
+            flow(
+                order(band, page.width, page.height, &c.rules),
+                base,
+                &mut page.blocks,
+            );
             page.blocks.push(b)
         }
-        flow(order(rows.collect(), page.width), base, &mut page.blocks);
+        flow(
+            order(rows.collect(), page.width, page.height, &c.rules),
+            base,
+            &mut page.blocks,
+        );
         d.pages.push(page)
     }
     compact_assets(d);

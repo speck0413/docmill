@@ -48,13 +48,12 @@ fn edges(
                 && a[3] - b[1] < height * 0.0025;
             let mut src = i;
             if !same && !near {
-                if a[3] > b[1] || !overlaps(a, b) {
+                if a[3] + 0.001 >= b[1] || !overlaps(a, b) {
                     continue;
                 }
-                if rects
-                    .iter()
-                    .any(|&m| a[3] <= m[1] && m[3] <= b[1] && (overlaps(a, m) || overlaps(b, m)))
-                {
+                if rects.iter().any(|&m| {
+                    a[3] + 0.001 < m[1] && m[3] + 0.001 < b[1] && (overlaps(a, m) || overlaps(b, m))
+                }) {
                     continue;
                 }
                 while let Some(next) = right[src] {

@@ -250,3 +250,17 @@ fn multirow_panel_keeps_subcaptions_in_one_crop() {
     assert_eq!(doc.assets.len(), 1);
     assert!(doc.to_markdown().contains("Figure 4. Measurement"));
 }
+
+#[test]
+fn adjacent_registers_preserve_centered_columns_and_pages() {
+    let page = "BT /F 9 Tf 25 430 Td (Bit) Tj 100 0 Td (Mode) Tj 100 0 Td (Rate) Tj -200 -14 Td (10) Tj 94 0 Td (Active) Tj 106 0 Td (Fast) Tj -200 -14 Td (11) Tj 100 0 Td (Idle) Tj 100 0 Td (Slow) Tj ET";
+    let d = parse("pdf", &pdf(&[page, page])).unwrap();
+    for (i, p) in d.pages.iter().enumerate() {
+        assert_eq!(p.number, Some(i + 1));
+        assert!(
+            p.blocks
+                .iter()
+                .any(|b| matches!(b,Block::Table(g) if g.len()==3 && g[1]==["10","Active","Fast"]))
+        );
+    }
+}
