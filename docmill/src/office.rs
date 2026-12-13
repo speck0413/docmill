@@ -1,4 +1,5 @@
 use super::*;
+use anyhow::Result;
 use roxmltree::{Document as Xml, Node};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -430,7 +431,7 @@ fn sheet(p: &mut Page, root: Node, shared: &[String]) -> Result<()> {
     }
     Ok(())
 }
-pub fn read(d: &mut Document, data: &[u8], kind: &str) -> Result<()> {
+pub fn read(d: &mut Document, data: &[u8], kind: &str, options: &Options) -> Result<()> {
     let mut z = zip::ZipArchive::new(Cursor::new(data))?;
     if kind == "docx" {
         return word(d, &mut z);
@@ -443,6 +444,9 @@ pub fn read(d: &mut Document, data: &[u8], kind: &str) -> Result<()> {
     };
     let main = xml(&mut z, file)?;
     let doc = Xml::parse(&main)?;
+    let parts = doc.descendants().filter(|x| x.has_tag_name(tag));
+    let total = parts.clone().count();
+    options.check(Limit::Pages, total as u64)?;
     let links_main = links(&mut z, file);
     let mut shared = vec![];
     if !slides && let Ok(s) = xml(&mut z, "xl/sharedStrings.xml") {
@@ -452,7 +456,8 @@ pub fn read(d: &mut Document, data: &[u8], kind: &str) -> Result<()> {
             .map(text)
             .collect()
     }
-    for n in doc.descendants().filter(|x| x.has_tag_name(tag)) {
+    for n in parts {
+        options.check_cancelled()?;
         let path = links_main
             .get(attr(n, "id"))
             .context("missing part relationship")?;
@@ -478,7 +483,8 @@ pub fn read(d: &mut Document, data: &[u8], kind: &str) -> Result<()> {
                 }
             }
         }
-        d.pages.push(p)
+        d.pages.push(p);
+        options.completed(d.pages.len(), total)?;
     }
     Ok(())
 }

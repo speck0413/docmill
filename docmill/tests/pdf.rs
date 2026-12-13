@@ -352,3 +352,79 @@ fn strict_removes_picture_text_but_keeps_the_caption() {
     assert_eq!(strict.to_markdown(), "Figure 1. Signals\n\n<!-- image -->");
     assert!(strict.pages[0].cells.iter().any(|c| c.text == "6"));
 }
+
+#[test]
+fn embedding_page_progress_limits_and_cancellation() {
+    use docmill::{Error, Limit, Options, convert_bytes};
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    };
+    let data = pdf(&[
+        "BT /F 10 Tf 20 200 Td (First) Tj ET",
+        "",
+        "BT /F 10 Tf 20 200 Td (Third) Tj ET",
+    ]);
+    let calls = Arc::new(Mutex::new(vec![]));
+    let sink = calls.clone();
+    let mut opts = Options {
+        max_pages: Some(2),
+        page_markers: true,
+        progress: Some(Arc::new(move |done, total| {
+            sink.lock().unwrap().push((done, total))
+        })),
+        ..Default::default()
+    };
+    assert!(matches!(
+        convert_bytes(&data, "some.pdf", &opts),
+        Err(Error::TooLarge {
+            limit: Limit::Pages,
+            maximum: 2,
+            actual: 3
+        })
+    ));
+    assert!(calls.lock().unwrap().is_empty());
+    opts.max_pages = Some(3);
+    let doc = convert_bytes(&data, "some.pdf", &opts).unwrap();
+    assert_eq!(&*calls.lock().unwrap(), &[(1, 3), (2, 3), (3, 3)]);
+    assert!(doc.to_markdown().contains("<!-- page: 3 -->"));
+    calls.lock().unwrap().clear();
+    let flag = Arc::new(AtomicBool::new(false));
+    opts.cancel = Some(flag.clone());
+    let sink = calls.clone();
+    opts.progress = Some(Arc::new(move |done, total| {
+        sink.lock().unwrap().push((done, total));
+        flag.store(true, Ordering::Release);
+    }));
+    assert!(matches!(
+        convert_bytes(&data, "some.pdf", &opts),
+        Err(Error::Cancelled)
+    ));
+    assert_eq!(&*calls.lock().unwrap(), &[(1, 3)]);
+}
+
+#[test]
+fn reject_encrypted_pdf() {
+    use lopdf::{EncryptionState, EncryptionVersion, Permissions};
+    let bytes = pdf(&["BT /F 10 Tf 20 200 Td (Example) Tj ET"]);
+    for user_password in ["secret", ""] {
+        let mut d = Document::load_mem(&bytes).unwrap();
+        let id = Object::string_literal(b"0123456789ABCDEF".to_vec());
+        d.trailer.set("ID", vec![id.clone(), id]);
+        let version = EncryptionVersion::V1 {
+            document: &d,
+            owner_password: "other",
+            user_password,
+            permissions: Permissions::PRINTABLE,
+        };
+        d.encrypt(&EncryptionState::try_from(version).unwrap())
+            .unwrap();
+        let mut out = vec![];
+        d.save_to(&mut out).unwrap();
+        let result = docmill::convert_bytes(&out, "encrypted.pdf", &Default::default());
+        assert!(
+            matches!(result, Err(docmill::Error::EncryptedPdf)),
+            "{result:?}"
+        );
+    }
+}

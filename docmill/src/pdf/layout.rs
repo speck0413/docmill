@@ -877,7 +877,12 @@ fn indents(page: &mut Page) {
         }
     }
 }
-pub(super) fn assemble(d: &mut Document, cs: Vec<Canvas>, pdf: Option<&RenderPdf>) {
+pub(super) fn assemble(
+    d: &mut Document,
+    mut cs: Vec<Canvas>,
+    pdf: Option<&RenderPdf>,
+    options: &Options,
+) -> anyhow::Result<()> {
     let mut sizes = HashMap::new();
     let mut margins = HashMap::new();
     let signature = |cell: &Cell, y: f32| {
@@ -908,48 +913,61 @@ pub(super) fn assemble(d: &mut Document, cs: Vec<Canvas>, pdf: Option<&RenderPdf
         .map_or(10., |(k, _)| k as f32)
         .max(1.);
     let count = cs.len();
-    for mut c in cs {
+    // Keep the host callback on the caller's thread in source order. Bound
+    // speculative work during parallel inference and stop between pages.
+    for batch in cs.chunks_mut(12) {
+        options.check_cancelled()?;
         #[cfg(feature = "full")]
-        if let Some(pdf) = pdf
-            && learned::assemble(d, &mut c, pdf, base)
-        {
-            d.pages.push(c.page);
-            continue;
+        if let Some(pdf) = pdf {
+            heron::infer(pdf, batch, options)?;
         }
-        let mut placed = figures::extract(d, &mut c, pdf);
-        let mut page = c.page;
-        placed.extend(c.pics.into_iter().map(|(r, b)| (r[1], b, r)));
-        for cell in &page.cells {
-            let y = cell.bbox[1] / page.height;
-            if !(0.078..0.92).contains(&y)
-                && margins
-                    .get(&signature(cell, y))
-                    .is_some_and(|n| *n >= 3 && n * 5 > count)
+        for canvas in batch {
+            options.check_cancelled()?;
+            let mut c = std::mem::take(canvas);
+            #[cfg(feature = "full")]
+            if let Some(pdf) = pdf
+                && learned::assemble(d, &mut c, pdf, base)
             {
-                page.blocks
-                    .push(Block::Furniture(y < 0.5, cell.text.clone()));
-                page.bounds.push(cell.bbox);
+                d.pages.push(c.page);
+                options.completed(d.pages.len(), count)?;
+                continue;
             }
-        }
-        let mut parts: Vec<_> = page
-            .cells
-            .iter()
-            .filter(|cell| {
+            let mut placed = figures::extract(d, &mut c, pdf);
+            let mut page = c.page;
+            placed.extend(c.pics.into_iter().map(|(r, b)| (r[1], b, r)));
+            for cell in &page.cells {
                 let y = cell.bbox[1] / page.height;
-                if c.regions.iter().any(|r| figures::inside(*r, cell.bbox)) {
-                    return false;
+                if !(0.078..0.92).contains(&y)
+                    && margins
+                        .get(&signature(cell, y))
+                        .is_some_and(|n| *n >= 3 && n * 5 > count)
+                {
+                    page.blocks
+                        .push(Block::Furniture(y < 0.5, cell.text.clone()));
+                    page.bounds.push(cell.bbox);
                 }
-                !cell.text.trim().is_empty()
-                    && ((0.078..0.92).contains(&y)
-                        || !margins
-                            .get(&signature(cell, y))
-                            .is_some_and(|n| *n >= 3 && n * 5 > count))
-            })
-            .map(Part::from)
-            .collect();
-        grids(&mut parts, &c.rules, &mut placed);
-        columns(&mut page, parts, placed, &c.rules, base);
-        d.pages.push(page)
+            }
+            let mut parts: Vec<_> = page
+                .cells
+                .iter()
+                .filter(|cell| {
+                    let y = cell.bbox[1] / page.height;
+                    if c.regions.iter().any(|r| figures::inside(*r, cell.bbox)) {
+                        return false;
+                    }
+                    !cell.text.trim().is_empty()
+                        && ((0.078..0.92).contains(&y)
+                            || !margins
+                                .get(&signature(cell, y))
+                                .is_some_and(|n| *n >= 3 && n * 5 > count))
+                })
+                .map(Part::from)
+                .collect();
+            grids(&mut parts, &c.rules, &mut placed);
+            columns(&mut page, parts, placed, &c.rules, base);
+            d.pages.push(page);
+            options.completed(d.pages.len(), count)?;
+        }
     }
     for page in &mut d.pages {
         captions::combine(page);
@@ -957,6 +975,7 @@ pub(super) fn assemble(d: &mut Document, cs: Vec<Canvas>, pdf: Option<&RenderPdf
     }
     continuations::carry_headers(&mut d.pages);
     compact_assets(d);
+    Ok(())
 }
 
 // An embedded bitmap can become part of a rendered composite. Only publish

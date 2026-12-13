@@ -1,4 +1,5 @@
 use super::*;
+use anyhow::Result;
 use base64::Engine;
 use scraper::{ElementRef as El, Html, Selector};
 fn hidden(e: El) -> bool {

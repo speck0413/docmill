@@ -430,6 +430,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "skrifa 0.50.0",
+ "thiserror 2.0.21",
  "unicode-normalization",
  "zip 2.6.1",
 ]

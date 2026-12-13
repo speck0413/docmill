@@ -1,5 +1,10 @@
 //! Offline conversion. PDF coordinates are points from the upper left.
-use anyhow::{Context, Result, bail};
+use anyhow::Context;
+mod api;
+pub use api::{
+    Error, Limit, Options, Progress, Result, convert, convert_bytes, convert_path,
+    convert_with_options, parse, parse_with_options,
+};
 use std::{
     fs,
     io::Cursor,
@@ -23,7 +28,9 @@ pub struct Document {
     name: String,
     kind: String,
     filename: String,
-    hash: u64,
+    sha256: [u8; 32],
+    image_mode: ImageMode,
+    markdown_options: MarkdownOptions,
     strict_docling: bool,
 }
 #[derive(Default, Debug)]
@@ -90,59 +97,47 @@ pub enum Block {
     Picture(usize),
     MissingPicture,
 }
-#[derive(Default, Clone, Copy, Debug)]
-pub struct Options {
-    /// In PDF, separate small raised numeric runs from surrounding words.
-    pub docling_spacing: bool,
-    /// Omit extracted figure labels from exports, as in Docling Markdown.
-    pub strict_docling: bool,
-}
-pub fn convert(path: impl AsRef<Path>) -> Result<Document> {
-    convert_with_options(path, Options::default())
-}
-pub fn convert_with_options(path: impl AsRef<Path>, options: Options) -> Result<Document> {
-    let p = path.as_ref();
-    load(
-        p.extension().and_then(|s| s.to_str()).unwrap_or_default(),
-        &fs::read(p)?,
-        Some(p),
-        options,
-    )
-    .with_context(|| p.display().to_string())
-}
-/// Convert in-memory bytes with an extension hint. Local image resolution is disabled.
-pub fn parse(ext: &str, data: &[u8]) -> Result<Document> {
-    parse_with_options(ext, data, Options::default())
-}
-pub fn parse_with_options(ext: &str, data: &[u8], options: Options) -> Result<Document> {
-    load(ext, data, None, options)
-}
-fn load(ext: &str, data: &[u8], path: Option<&Path>, options: Options) -> Result<Document> {
+fn load(
+    kind: &str,
+    data: &[u8],
+    path: &Path,
+    local: bool,
+    options: &Options,
+) -> anyhow::Result<Document> {
     let name = path
-        .and_then(Path::file_stem)
-        .and_then(|x| x.to_str())
+        .file_stem()
+        .and_then(|s| s.to_str())
         .unwrap_or("document")
-        .to_string();
+        .to_owned();
+    let hash: [u8; 32] = Sha256::digest(data).into();
     let mut d = Document {
         name,
         strict_docling: options.strict_docling,
+        image_mode: options.image_mode,
+        markdown_options: options.markdown(),
+        kind: kind.into(),
+        filename: path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map_or_else(|| format!("document.{kind}"), String::from),
+        sha256: hash,
         ..Default::default()
     };
-    let kind = ext.trim_start_matches('.').to_ascii_lowercase();
-    d.filename = path
-        .and_then(Path::file_name)
-        .and_then(|s| s.to_str())
-        .map_or_else(|| format!("document.{kind}"), String::from);
-    d.hash = u64::from_be_bytes(Sha256::digest(data)[24..].try_into().unwrap());
-    d.kind = kind.clone();
-    match kind.as_str() {
+    let single = matches!(
+        kind,
+        "docx" | "html" | "htm" | "md" | "markdown" | "csv" | "tsv"
+    );
+    if single {
+        options.check(Limit::Pages, 1)?
+    }
+    match kind {
         "pdf" => pdf::read(&mut d, data, options)?,
-        "docx" | "pptx" | "xlsx" => office::read(&mut d, data, &kind)?,
+        "docx" | "pptx" | "xlsx" => office::read(&mut d, data, kind, options)?,
         "html" | "htm" | "md" | "markdown" => web::read(
             &mut d,
             std::str::from_utf8(data)?.trim_start_matches('\u{feff}'),
             kind.starts_with('m'),
-            path,
+            local.then_some(path),
         )?,
         "csv" | "tsv" => {
             let mut s = std::str::from_utf8(data)?.trim_start_matches('\u{feff}');
@@ -171,7 +166,7 @@ fn load(ext: &str, data: &[u8], path: Option<&Path>, options: Options) -> Result
                 .from_reader(s.as_bytes())
                 .records()
                 .map(|r| r.map(|r| r.iter().map(String::from).collect()))
-                .collect::<Result<_, _>>()?;
+                .collect::<std::result::Result<_, _>>()?;
             d.pages.push(Page {
                 blocks: if rows.is_empty() {
                     vec![]
@@ -181,7 +176,10 @@ fn load(ext: &str, data: &[u8], path: Option<&Path>, options: Options) -> Result
                 ..Default::default()
             });
         }
-        _ => bail!("unsupported extension {ext}"),
+        _ => return Err(Error::UnsupportedFormat(kind.to_owned()).into()),
+    }
+    if single {
+        options.completed(1, 1)?
     }
     // Missing pictures occupy an ordinal, even when no asset was written.
     for (ordinal, block) in d
@@ -243,7 +241,7 @@ impl Document {
     }
 }
 impl Asset {
-    fn encode(stem: &str, i: usize, img: &image::DynamicImage) -> Result<Self> {
+    fn encode(stem: &str, i: usize, img: &image::DynamicImage) -> anyhow::Result<Self> {
         let mut png = Cursor::new(Vec::new());
         img.write_to(&mut png, image::ImageFormat::Png)?;
         let hash: String = Sha256::digest(img.as_bytes())
@@ -259,11 +257,8 @@ impl Asset {
     }
 }
 fn fence(s: &str, min: usize) -> String {
-    let mut f = "`".repeat(min);
-    while s.contains(&f) {
-        f.push('`')
-    }
-    f
+    let longest = s.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    "`".repeat(min.max(longest + 1))
 }
 // The pinned tabulate counts Unicode scalars (including format controls).
 // Use Python-style digit separators for alignment only. Never reformat a value.

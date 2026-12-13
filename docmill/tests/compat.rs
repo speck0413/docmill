@@ -84,7 +84,7 @@ fn repeat_with_assets() {
         (
             d.markdown(ImageMode::Referenced),
             d.markdown(ImageMode::Embedded),
-            d.to_json(ImageMode::Embedded),
+            d.json_with_mode(ImageMode::Embedded),
             d.assets
                 .into_iter()
                 .map(|a| (a.path, a.png))
@@ -157,7 +157,7 @@ fn graph_is_the_export_source() {
     use docmill::DoclingDocument;
     let doc=docmill::parse("html",br#"<h1>Intro</h1><p>A <b>bold <a href="a_b">link</a></b></p><table><tr><th colspan=2>Group<tr><th>Left<th>Right<tr><td>A<td>B</table>"#).unwrap();
     let mut graph =
-        DoclingDocument(serde_json::from_str(&doc.to_json(ImageMode::Placeholder)).unwrap());
+        DoclingDocument(serde_json::from_str(&doc.json_with_mode(ImageMode::Placeholder)).unwrap());
     assert_eq!(graph.markdown(ImageMode::Placeholder), doc.to_markdown());
     assert_eq!(
         graph.0["tables"][0]["data"]["table_cells"][0]["col_span"],
@@ -193,7 +193,7 @@ fn office_graphs() {
                         .unwrap();
                 let d = convert(&path).unwrap();
                 let actual: serde_json::Value =
-                    serde_json::from_str(&d.to_json(ImageMode::Embedded)).unwrap();
+                    serde_json::from_str(&d.json_with_mode(ImageMode::Embedded)).unwrap();
                 assert!(actual == expected, "model differs in {}", path.display());
             }
         }

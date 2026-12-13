@@ -76,3 +76,42 @@ fn general_numbers() {
     let m = parse("xlsx", &b).unwrap().to_markdown();
     assert!(m.contains("2.3 ") && m.contains("2.3456789012345"), "{m}")
 }
+
+#[test]
+fn sheet_progress_and_limits() {
+    use docmill::{Error, Limit, Options, convert_bytes};
+    use std::sync::{Arc, Mutex};
+    let source = package(&[
+        (
+            "xl/workbook.xml",
+            r#"<workbook xmlns:r="r"><sheets><sheet r:id="a" name="One"/><sheet r:id="b" name="Two"/></sheets></workbook>"#,
+        ),
+        (
+            "xl/_rels/workbook.xml.rels",
+            r#"<R><Relationship Id="a" Target="s1.xml"/><Relationship Id="b" Target="s2.xml"/></R>"#,
+        ),
+        ("xl/s1.xml", "<worksheet><sheetData/></worksheet>"),
+        ("xl/s2.xml", "<worksheet><sheetData/></worksheet>"),
+    ]);
+    let log = Arc::new(Mutex::new(vec![]));
+    let sink = log.clone();
+    let mut options = Options {
+        max_pages: Some(1),
+        progress: Some(Arc::new(move |done, total| {
+            sink.lock().unwrap().push((done, total))
+        })),
+        ..Default::default()
+    };
+    assert!(matches!(
+        convert_bytes(&source, "data.xlsx", &options),
+        Err(Error::TooLarge {
+            limit: Limit::Pages,
+            ..
+        })
+    ));
+    assert!(log.lock().unwrap().is_empty());
+    options.max_pages = Some(2);
+    let doc = convert_bytes(&source, "data.xlsx", &options).unwrap();
+    assert_eq!(doc.pages.len(), 2);
+    assert_eq!(&*log.lock().unwrap(), &[(1, 2), (2, 2)]);
+}

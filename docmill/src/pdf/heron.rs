@@ -422,7 +422,11 @@ impl Model {
         Ok(regions)
     }
 }
-pub(super) fn infer(pdf: &super::RenderPdf, cs: &mut [super::Canvas]) -> anyhow::Result<()> {
+pub(super) fn infer(
+    pdf: &super::RenderPdf,
+    cs: &mut [super::Canvas],
+    options: &crate::Options,
+) -> anyhow::Result<()> {
     use rayon::prelude::*;
     static MODEL: std::sync::OnceLock<Result<Model>> = std::sync::OnceLock::new();
     let model = MODEL
@@ -451,6 +455,7 @@ pub(super) fn infer(pdf: &super::RenderPdf, cs: &mut [super::Canvas]) -> anyhow:
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     pool.install(|| {
         cs.par_iter_mut().try_for_each(|c| -> anyhow::Result<()> {
+            options.check_cancelled()?;
             let n = c.page.number.unwrap();
             let img = super::raster(pdf, n, 1.)?;
             c.detected = model.predict(img, c.page.width, c.page.height)?;

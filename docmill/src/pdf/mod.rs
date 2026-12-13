@@ -1,4 +1,5 @@
 use super::*;
+use anyhow::Result;
 use lopdf::{Dictionary as Dict, Document as Pdf, Object as Obj, Stream, content::Content};
 use std::collections::HashMap;
 mod figures;
@@ -474,8 +475,22 @@ fn decode_pixels(doc: &Pdf, st: &Stream) -> Option<image::DynamicImage> {
         _ => None,
     }
 }
-pub fn read(out: &mut Document, data: &[u8], options: crate::Options) -> Result<()> {
-    let doc = Pdf::load_mem(data)?;
+pub fn read(out: &mut Document, data: &[u8], options: &Options) -> Result<()> {
+    let doc = match Pdf::load_mem(data) {
+        Ok(doc) if doc.is_encrypted() || doc.encryption_state.is_some() => {
+            return Err(Error::EncryptedPdf.into());
+        }
+        Ok(doc) => doc,
+        Err(
+            lopdf::Error::Decryption(_)
+            | lopdf::Error::InvalidPassword
+            | lopdf::Error::UnsupportedSecurityHandler(_),
+        ) => return Err(Error::EncryptedPdf.into()),
+        Err(e) => return Err(e.into()),
+    };
+    let pages = doc.get_pages();
+    options.check(Limit::Pages, pages.len() as u64)?;
+    anyhow::ensure!(!pages.is_empty(), "PDF contains no readable pages");
     let empty = Dict::new();
     let mut engine = Engine {
         doc: &doc,
@@ -484,7 +499,8 @@ pub fn read(out: &mut Document, data: &[u8], options: crate::Options) -> Result<
         output: out,
     };
     let mut canvases = vec![];
-    for (page_no, id) in doc.get_pages() {
+    for (page_no, id) in pages {
+        options.check_cancelled()?;
         let p = doc.get_dictionary(id)?;
         let prop = |k: &[u8]| inherited(&doc, p, k);
         let r = prop(b"Resources")
@@ -601,13 +617,11 @@ pub fn read(out: &mut Document, data: &[u8], options: crate::Options) -> Result<
     }
     let pdf = RenderPdf::new(data.to_vec()).ok();
     #[cfg(feature = "full")]
-    if let Some(pdf) = &pdf {
-        heron::infer(pdf, &mut canvases)?;
-    } else {
+    if pdf.is_none() {
         out.warnings
             .push("layout unavailable: cannot open page renderer".into());
     }
-    layout::assemble(out, canvases, pdf.as_ref());
+    layout::assemble(out, canvases, pdf.as_ref(), options)?;
     for (n, cells) in originals {
         out.pages[n].cells = cells;
     }

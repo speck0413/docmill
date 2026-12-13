@@ -116,7 +116,10 @@ fn main() -> Result<()> {
                 println!("{}", target.display());
                 return Ok(());
             }
-            let d = docmill::convert_with_options(path, settings)?;
+            settings.image_mode = mode;
+            settings.page_markers = md.page_markers;
+            settings.compact_tables = md.compact_tables;
+            let d = docmill::convert_path(path, &settings)?;
             for w in &d.warnings {
                 eprintln!("warning: {w}")
             }

@@ -1,11 +1,13 @@
 //! DoclingDocument 1.13. References are JSON pointers into the typed collections.
 //! Keep one graph for file export, inline formatting and reading order.
 use super::*;
+use anyhow::Result;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value as V, json};
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Default, Clone, Copy, PartialEq, Debug)]
 pub enum ImageMode {
+    #[default]
     Placeholder,
     Referenced,
     Embedded,
@@ -404,8 +406,10 @@ impl Document {
     }
     fn model_at(&self, mode: ImageMode, dir: &Path) -> DoclingDocument {
         let root = |layer| json!({"self_ref":format!("#/{layer}"),"children":[],"content_layer":layer,"name":"_root_","label":"unspecified"});
+        // Docling's origin uses the low 64 bits. The index retains the full digest.
+        let binary_hash = u64::from_be_bytes(self.sha256[24..].try_into().unwrap());
         let mut m = DoclingDocument(
-            json!({"schema_name":"DoclingDocument","version":"1.13.0","name":self.name,"origin":{"mimetype":mime(&self.kind),"filename":self.filename,"binary_hash":self.hash},"body":root("body"),"furniture":root("furniture"),"groups":[],"texts":[],"pictures":[],"tables":[],"key_value_items":[],"form_items":[],"pages":{}}),
+            json!({"schema_name":"DoclingDocument","version":"1.13.0","name":self.name,"origin":{"mimetype":mime(&self.kind),"filename":self.filename,"binary_hash":binary_hash},"body":root("body"),"furniture":root("furniture"),"groups":[],"texts":[],"pictures":[],"tables":[],"key_value_items":[],"form_items":[],"pages":{}}),
         );
         for page in &self.pages {
             m.page(self, page, mode, dir)
@@ -413,16 +417,40 @@ impl Document {
         m
     }
     pub fn to_markdown(&self) -> String {
-        self.markdown(ImageMode::Placeholder)
+        self.model(self.image_mode)
+            .export_markdown(self.image_mode, self.markdown_options)
     }
     pub fn markdown(&self, mode: ImageMode) -> String {
         self.model(mode).markdown(mode)
     }
-    pub fn to_json(&self, mode: ImageMode) -> String {
+    pub fn to_json(&self) -> String {
+        self.json_with_mode(self.image_mode)
+    }
+    pub fn json_with_mode(&self, mode: ImageMode) -> String {
         self.model(mode).json()
     }
     pub fn to_text(&self) -> String {
         self.model(ImageMode::Placeholder).text()
+    }
+    /// Write the PNG assets named by referenced Markdown and JSON.
+    /// Returns the paths under the supplied output directory.
+    pub fn write_referenced_images(&self, dir: impl AsRef<Path>) -> crate::Result<Vec<PathBuf>> {
+        let dir = dir.as_ref();
+        fs::create_dir_all(dir.join(format!("{}_artifacts", self.name)))?;
+        self.assets
+            .iter()
+            .map(|a| {
+                let relative = Path::new(&a.path);
+                if relative.parent() != Some(Path::new(&format!("{}_artifacts", self.name)))
+                    || relative.file_name().is_none()
+                {
+                    return Err(Error::Parse("invalid image artifact path".into()));
+                }
+                let path = dir.join(relative);
+                fs::write(&path, &a.png)?;
+                Ok(path)
+            })
+            .collect()
     }
     pub fn write(&self, dir: impl AsRef<Path>) -> Result<PathBuf> {
         self.save(dir, Output::Markdown, ImageMode::Referenced)
@@ -440,10 +468,7 @@ impl Document {
         let dir = dir.as_ref();
         fs::create_dir_all(dir)?;
         if mode == ImageMode::Referenced && format != Output::Text {
-            fs::create_dir_all(dir.join(format!("{}_artifacts", self.name)))?;
-            for a in &self.assets {
-                fs::write(dir.join(&a.path), &a.png)?
-            }
+            self.write_referenced_images(dir)?;
         }
         let model = self.model_at(
             if format == Output::Text {

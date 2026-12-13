@@ -9,7 +9,7 @@ See NOTICE for the upstream port attribution.
 
 Direct uses
 
-* anyhow propagates contextual conversion errors.
+* thiserror defines typed host errors. anyhow propagates contextual parser errors.
 * lopdf parses objects, streams, encodings and PDF operations. encoding_rs
   supplies fallback Windows-1252 decoding.
 * zip with Rust deflate and roxmltree read Office parts. csv reads delimited records.
