@@ -124,6 +124,58 @@ fn pins(parts: &[&Part]) -> Vec<Pair> {
     }
     pairs
 }
+
+/// A short reference designator and an engineering value. Require the
+/// corresponding unit, otherwise an adjacent supply or clock annotation
+/// can win over a component on the next line.
+fn compatible(name: &str, value: &str) -> bool {
+    let Some((prefix, tail)) = name.split_at_checked(1) else {
+        return false;
+    };
+    if tail.is_empty()
+        || tail.len() > 10
+        || !tail
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+    {
+        return false;
+    }
+    let Some(unit) = value.find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | ',' | ' ')))
+    else {
+        return false;
+    };
+    if unit == 0 || !value.starts_with(|c: char| c.is_ascii_digit()) {
+        return false;
+    }
+    let units = &value[unit..];
+    let suffix = units
+        .strip_prefix(['p', 'n', 'µ', 'μ', 'u', 'm', 'k', 'K', 'M', 'G'])
+        .unwrap_or(units);
+    matches!(
+        (prefix, suffix),
+        ("R", "Ω" | "Ω" | "ohm" | "ohms" | "R") | ("C", "F") | ("L", "H")
+    )
+}
+
+fn component_gap(a: &Part, b: &Part) -> Option<f32> {
+    if !compatible(&a.t, &b.t) || (a.size - b.size).abs() > a.size * 0.38 {
+        return None;
+    }
+    let dx = (b.x - a.end) / a.size;
+    let dy = (b.y - a.y) / a.size;
+    let align = (a.x - b.x)
+        .abs()
+        .min((a.x + a.end - b.x - b.end).abs() * 0.5)
+        / a.size;
+    if (0.0..3.5).contains(&dx) && dy.abs() < 0.55 {
+        Some(dx.hypot(dy))
+    } else if (0.75..3.2).contains(&dy) && align < 0.8 {
+        Some(align.hypot(dy))
+    } else {
+        None
+    }
+}
+
 /// A component name can be followed by a value in a smaller column,
 /// competing with another component at the very same height.
 pub(super) fn adjacent(rows: &mut Vec<Vec<Part>>) -> Vec<Association> {
@@ -134,6 +186,20 @@ pub(super) fn adjacent(rows: &mut Vec<Vec<Part>>) -> Vec<Association> {
     let mut pairs = pins(&parts);
     let num_pins = pairs.len();
     for (i, a) in parts.iter().enumerate() {
+        if pairs.iter().any(|&(key, value)| i == key || i == value) {
+            continue;
+        }
+        if a.t.starts_with(['C', 'R', 'L'])
+            && let Some((j, _)) = parts
+                .iter()
+                .enumerate()
+                .filter_map(|(j, b)| component_gap(a, b).map(|d| (j, d)))
+                .filter(|&(j, _)| !pairs.iter().any(|&(key, value)| j == key || j == value))
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+        {
+            pairs.push((i, j));
+            continue;
+        }
         if !a.t.contains(' ')
             || !a.t.starts_with(char::is_uppercase)
             || !a.t.contains(char::is_lowercase)
@@ -206,6 +272,18 @@ mod tests {
             bold: false,
             mono: false,
         }
+    }
+
+    #[test]
+    fn component_needs_a_compatible_unit_and_may_be_above_the_value() {
+        let mut r = vec![
+            vec![label("R1", 5., 10., 18.), label("100 nF", 16., 10., 18.)],
+            vec![label("20 kΩ", 6., 26., 34.)],
+        ];
+        let links = adjacent(&mut r);
+        assert_eq!(links, [Association::new("component", [0, 1])]);
+        assert_eq!(r[0][1].t, "20 kΩ");
+        assert_eq!(r[0][2].t, "100 nF");
     }
 
     #[test]
