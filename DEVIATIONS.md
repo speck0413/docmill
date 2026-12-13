@@ -76,3 +76,46 @@ y 144.75 and 158.70. Both rows share that unit and the accuracy label.
 The lower condition spans -40°C through 125°C, with typical ±1 and
 maximum ±3. Docmill repeats the shared label and unit in the second row.
 The same saved-graph option preserves the original blank.
+
+## Searchable PDF figure text
+
+Docling's Markdown exporter omits the text children of pictures. By
+default, docmill places joined native labels below the image placeholder
+or link. A quoted line represents a spatial row, or a panel when repeated
+supply and return positions identify separate devices. Middle dots separate
+labels. The JSON uses ordinary `TextItem` children with `label: "text"`,
+a parent reference to the `PictureItem`, and PDF page, bounding box and
+character span in `prov`. Each label box encloses the contributing runs,
+with coordinates in points from the bottom left. The namespaced optional
+`meta.docmill__label_rows` lists the number of labels per displayed row.
+Captions and footnotes retain their own references. Repeated bits at
+different positions stay distinct.
+
+`--strict-docling` and `Options::strict_docling` suppress those extra
+children, label lines and index labels. They leave captions and images
+intact. The switch controls this difference only. Upstream JSON graphs
+without the extension replay with their original figure behavior.
+
+Representative checks include ADS1115 page 6 (two occurrences of
+`tHDSTA`), TMP102 page 13 (address and data bits in wire order) and
+RP2040 page 435 (restart annotations and bus labels). ADS1115 pages 1
+and 12 also contain Type 3 bitmap glyphs for ΔΣ. An unmapped mask can
+be matched against a Unicode-mapped outline in the same PDF. The
+normalized overlap must reach 0.8 and exceed the next distinct character
+by more than 0.10. Uncertain symbols can still be absent.
+
+## Numeric signs, formulae and continued tables
+
+Native extraction preserves U+2212 minus and the en and em dashes used
+by some publishers. Raised exponents use a caret when supported by glyph
+position or ink bounds. Native stacked fractions with a matching fraction
+bar use a slash. RP2350 pages 22 and 823 exercise both cases. This is a
+plain-text rendering of the printed expression, with no symbolic evaluation.
+
+On RP2350 pages 19 and 542 the preceding page supplies the column
+headings. Matching table edges and consecutive row identifiers let docmill
+repeat the header while retaining the first data row. Table fragments
+remain on their own pages. Resolved spanning cells may repeat across
+covered positions, including the register-bit label on TMP102 page 16.
+The grid on ADS1115 page 42 includes the last populated band even where
+the bottom border is split into segments.
