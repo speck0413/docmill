@@ -2,6 +2,7 @@
 pub(super) mod drawings;
 pub(super) mod images;
 pub(super) mod panels;
+mod plots;
 pub(super) mod vectors;
 use super::*;
 pub(super) use images::Crops;

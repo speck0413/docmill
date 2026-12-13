@@ -110,7 +110,7 @@ pub(in crate::pdf) fn find(c: &Canvas) -> Option<Regions> {
     if !views.is_empty() {
         return Some(views);
     }
-    titled(c)
+    plots::find(c).or_else(|| titled(c))
 }
 
 fn swap([l, t, r, b]: Rect) -> Rect {
