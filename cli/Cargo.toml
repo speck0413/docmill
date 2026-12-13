@@ -1,0 +1,14 @@
+[package]
+name="docmill-cli"
+version="0.1.0"
+edition="2024"
+license="MIT"
+
+[[bin]]
+name="docmill"
+path="src/main.rs"
+
+[dependencies]
+docmill={path="../docmill"}
+anyhow="1"
+unicode-normalization="0.1"
