@@ -1,6 +1,7 @@
 use super::*;
 use lopdf::{Dictionary as Dict, Document as Pdf, Object as Obj, Stream, content::Content};
 use std::collections::HashMap;
+mod figures;
 mod font;
 mod layout;
 use font::Font;
@@ -93,7 +94,9 @@ struct Engine<'a> {
 struct Canvas {
     page: Page,
     rules: Vec<[f32; 4]>,
-    pics: Vec<(f32, Block)>,
+    pics: Vec<([f32; 4], Block)>,
+    regions: Vec<[f32; 4]>,
+    marks: Vec<[f32; 4]>,
     calls: usize,
 }
 fn resource<'a>(d: &'a Pdf, r: &'a Dict, kind: &[u8], id: &Obj) -> Option<&'a Obj> {
@@ -155,6 +158,7 @@ impl<'a> Engine<'a> {
         let mut stack = vec![];
         let mut path = vec![];
         let mut last = [0., 0.];
+        let mut ink = vec![];
         for op in Content::decode_iter(bytes) {
             let op = op?;
             let v = &op.operands;
@@ -225,6 +229,7 @@ impl<'a> Engine<'a> {
                 }
                 "re" => {
                     let [x, y, a, b] = s.ctm.rect(n(0), n(1), n(2), n(3));
+                    ink.push([x, y, a, b]);
                     path.extend([[x, y, a, y], [x, b, a, b], [x, y, x, b], [a, y, a, b]])
                 }
                 "m" => last = s.ctm.point(n(0), n(1)),
@@ -232,19 +237,34 @@ impl<'a> Engine<'a> {
                     let [x, y] = last;
                     let [a, b] = s.ctm.point(n(0), n(1));
                     last = [a, b];
+                    ink.push([x.min(a), y.min(b), x.max(a), y.max(b)]);
                     if (x - a).abs() < 0.6 || (y - b).abs() < 0.6 {
                         path.push([x.min(a), y.min(b), x.max(a), y.max(b)])
                     }
                 }
-                "n" => path.clear(),
-                "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" => c.rules.append(&mut path),
+                "c" | "v" | "y" => {
+                    for pair in v.chunks_exact(2) {
+                        let [x, y] = last;
+                        let [a, b] = s.ctm.point(num(&pair[0]), num(&pair[1]));
+                        ink.push([x.min(a), y.min(b), x.max(a), y.max(b)]);
+                        last = [a, b];
+                    }
+                }
+                "n" => {
+                    path.clear();
+                    ink.clear()
+                }
+                "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" => {
+                    c.rules.append(&mut path);
+                    c.marks.append(&mut ink)
+                }
                 "BI" => {
                     let img = v
                         .first()
                         .and_then(|v| v.as_stream().ok())
                         .and_then(|st| decode_image(self.doc, st));
                     c.pics
-                        .push((s.ctm.rect(0., 0., 1., 1.)[1], self.output.image(img)))
+                        .push((s.ctm.rect(0., 0., 1., 1.), self.output.image(img)))
                 }
                 "Do" if !v.is_empty() => {
                     if let Some(stream) =
@@ -278,7 +298,7 @@ impl<'a> Engine<'a> {
                             {
                                 let img = decode_image(self.doc, stream);
                                 c.pics
-                                    .push((s.ctm.rect(0., 0., 1., 1.)[1], self.output.image(img)));
+                                    .push((s.ctm.rect(0., 0., 1., 1.), self.output.image(img)));
                             }
                             _ => {}
                         }
@@ -508,7 +528,7 @@ pub fn read(out: &mut Document, data: &[u8]) -> Result<()> {
         }
         canvases.push(c)
     }
-    layout::assemble(out, canvases);
+    layout::assemble(out, canvases, data);
     Ok(())
 }
 
@@ -545,4 +565,44 @@ mod tests {
             &[0, 255, 255]
         )
     }
+}
+
+use hayro::hayro_syntax::Pdf as RenderPdf;
+/// Render a one-based page at the requested pixels per PDF point, on white.
+pub fn render_page(bytes: &[u8], number: usize, scale: f32) -> Result<image::RgbImage> {
+    raster(
+        &RenderPdf::new(bytes.to_vec()).map_err(|e| anyhow::anyhow!("{e:?}"))?,
+        number,
+        scale,
+    )
+}
+fn raster(pdf: &RenderPdf, number: usize, scale: f32) -> Result<image::RgbImage> {
+    let page = pdf
+        .pages()
+        .get(number.checked_sub(1).context("pages start at one")?)
+        .context("missing page")?;
+    let (w, h) = page.render_dimensions();
+    anyhow::ensure!(
+        (1.0..=16000.).contains(&(w * scale))
+            && (1.0..=16000.).contains(&(h * scale))
+            && w * h * scale * scale <= 32e6,
+        "invalid or excessive page size"
+    );
+    let p = hayro::render(
+        page,
+        &hayro::RenderCache::new(),
+        &Default::default(),
+        &Default::default(),
+        &hayro::PixmapSettings {
+            x_scale: scale,
+            y_scale: scale,
+            bg_color: hayro::vello_cpu::color::palette::css::WHITE,
+        },
+    );
+    let rgb = p
+        .data_as_u8_slice()
+        .chunks_exact(4)
+        .flat_map(|x| [x[0], x[1], x[2]])
+        .collect();
+    image::RgbImage::from_raw(p.width().into(), p.height().into(), rgb).context("page buffer")
 }

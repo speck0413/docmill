@@ -463,7 +463,7 @@ fn flow(rows: Vec<Vec<Part>>, base: f32, out: &mut Vec<Block>) {
         prev = Some(p)
     }
 }
-pub(super) fn assemble(d: &mut Document, cs: Vec<Canvas>) {
+pub(super) fn assemble(d: &mut Document, cs: Vec<Canvas>, data: &[u8]) {
     let mut sizes = HashMap::new();
     let mut margins = HashMap::new();
     let signature = |cell: &Cell, y: f32| {
@@ -494,14 +494,19 @@ pub(super) fn assemble(d: &mut Document, cs: Vec<Canvas>) {
         .map_or(10., |(k, _)| k as f32)
         .max(1.);
     let count = cs.len();
-    for c in cs {
+    let pdf = RenderPdf::new(data.to_vec()).ok();
+    for mut c in cs {
+        let mut placed = figures::extract(d, &mut c, pdf.as_ref());
         let mut page = c.page;
-        let mut placed = c.pics;
+        placed.extend(c.pics.into_iter().map(|(r, b)| (r[1], b)));
         let mut parts: Vec<_> = page
             .cells
             .iter()
             .filter(|cell| {
                 let y = cell.bbox[1] / page.height;
+                if c.regions.iter().any(|r| figures::inside(*r, cell.bbox)) {
+                    return false;
+                }
                 !cell.text.trim().is_empty()
                     && ((0.078..0.92).contains(&y)
                         || !margins
@@ -523,5 +528,23 @@ pub(super) fn assemble(d: &mut Document, cs: Vec<Canvas>) {
         }
         flow(order(rows.collect(), page.width), base, &mut page.blocks);
         d.pages.push(page)
+    }
+    compact_assets(d);
+}
+
+// An embedded bitmap can become part of a rendered composite. Only publish
+// assets that are still referenced, with contiguous identifiers in page order.
+fn compact_assets(d: &mut Document) {
+    let mut old = std::mem::take(&mut d.assets)
+        .into_iter()
+        .map(Some)
+        .collect::<Vec<_>>();
+    for b in d.pages.iter_mut().flat_map(|p| &mut p.blocks) {
+        if let Block::Picture(i) = b {
+            let mut a = old[*i].take().expect("unique PDF asset per paint");
+            *i = d.assets.len();
+            a.path = format!("{}_assets/image_{:06}.png", d.name, *i);
+            d.assets.push(a);
+        }
     }
 }

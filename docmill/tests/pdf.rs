@@ -169,3 +169,21 @@ fn rotated_crop() {
     assert_eq!((p.width, p.height), (320., 360.));
     assert_eq!(p.cells[0].bbox[1], 30.);
 }
+
+#[test]
+fn vector_crop_matches_page_and_owns_labels() {
+    let bytes = pdf(&[
+        "1 0 0 rg 50 250 180 90 re f 0 g 55 255 m 220 330 l S BT /F 12 Tf 85 280 Td (Axis) Tj 0 -55 Td (Figure 1. Results) Tj 0 -45 Td (Body) Tj ET",
+    ]);
+    let page = docmill::render_page(&bytes, 1, 2.).unwrap();
+    assert_eq!(page.dimensions(), (800, 1000));
+    assert_eq!(page.get_pixel(120, 360).0, [255, 0, 0]);
+    let d = parse("pdf", &bytes).unwrap();
+    let m = d.to_markdown();
+    assert_eq!(d.assets.len(), 1, "{m}");
+    assert!(m.contains("text in figure, from the PDF: Axis") && m.contains("Body"));
+    assert!(m.find("Figure 1. Results").unwrap() < m.find("![Image]").unwrap());
+    let crop = image::load_from_memory(&d.assets[0].png).unwrap().to_rgb8();
+    assert!((350..410).contains(&crop.width()));
+    assert!(crop.pixels().any(|p| p.0 == [255, 0, 0]));
+}

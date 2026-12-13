@@ -7,6 +7,7 @@ use std::{
 };
 mod office;
 mod pdf;
+pub use pdf::render_page;
 mod web;
 
 #[derive(Default, Debug)]

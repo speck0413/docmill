@@ -120,11 +120,13 @@ pub fn run(dir: &Path, out: &Path) -> Result<()> {
     inputs.sort();
     ensure!(!inputs.is_empty(), "no reference pairs");
     let mut table = String::from(
-        "# Corpus evaluation\n\nPercent Dice overlap of normalized adjacent word pairs and of nonempty whole cells, counting repetitions. Counts show generated / reference. Position also requires the same page, table ordinal on that page, row and column. A dash means neither has cells.\n\n| File | Text % | Headings | Tables | Figures | List items | Cells % | Position % |\n|---|---:|---:|---:|---:|---:|---:|---:|\n",
+        "# Corpus evaluation\n\nPercent Dice overlap of normalized adjacent word pairs and of nonempty whole cells, counting repetitions. Counts show generated / reference. Position also requires the same page, table ordinal on that page, row and column. A dash means neither has cells.\n\n| File | Text % | Headings | Tables | Figures | List items | Cells % | Position % | ms | ms/page |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n",
     );
     for p in inputs {
         let name = p.file_name().unwrap().to_string_lossy();
+        let start = std::time::Instant::now();
         let doc = docmill::convert(&p)?;
+        let ms = start.elapsed().as_secs_f64() * 1000.;
         let a = stats(&doc.to_markdown());
         let b = stats(&fs::read_to_string(p.with_extension("docling.md"))?);
         let mut row = format!("| {name} | {:.2} |", dice(&a.tokens, &b.tokens));
@@ -140,7 +142,10 @@ pub fn run(dir: &Path, out: &Path) -> Result<()> {
                 dice(&a.positions, &b.positions)
             )
         };
-        row += &format!(" {score} |\n");
+        row += &format!(
+            " {score} | {ms:.2} | {:.2} |\n",
+            ms / doc.pages.len().max(1) as f64
+        );
         eprint!("{row}");
         table += &row
     }
