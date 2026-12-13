@@ -2,7 +2,32 @@
 //! snapshot. Clone a [Library] to share it across threads. Search and capped
 //! reads do not load a collection, a document or the full agent index.
 //!
-//! See FORMAT.md in the crate for the wire format and the limits of v1.
+//! # Attach, search and read
+//!
+//! ```
+//! use docmill_library::{Library, Read};
+//!
+//! # fn main() -> docmill_library::Result<()> {
+//! let dir = std::env::temp_dir();
+//! let path = dir.join(format!("example-topic-{}.dml", std::process::id()));
+//! let library = Library::create(&path)?;
+//! let bytes = "Pin,Idle current\nSENSE_EN,35µA\n".as_bytes();
+//! let doc = library.add_bytes(bytes, "pins.csv", &Default::default())?;
+//! let hits = library.search("35 uA", &Default::default())?;
+//! let hit = &hits[0];
+//! let part = library.read(hit.doc_id, Read::Chunk(hit.chunk_id), 2048)?;
+//! assert!(part.text.contains("SENSE_EN"));
+//! assert_eq!(library.raw(doc.id)?, bytes);
+//! std::fs::remove_file(path)?;
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! Use [Library::open] for an existing file. [AddOptions] defaults to embedding
+//! originals. With a path reference, reading and searching still use the
+//! cached conversion. Extraction verifies the source size and digest.
+//! [Library::remove] is logical and leaves prior bytes on disk.
+//! See `FORMAT.md` in the crate for the wire format and the limits of v1.
 #![forbid(unsafe_code)]
 
 mod chunk;
