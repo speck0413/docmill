@@ -10,7 +10,7 @@ use std::{
 const MAGIC: &[u8; 12] = b"DOCMILL-LIB\0";
 const START: u64 = 16;
 const PREFIX: u64 = 16;
-const FOOTER: u64 = 8;
+const FOOTER: u64 = 16;
 const FANOUT: usize = 32;
 const NODE: usize = FANOUT * 8 + 4;
 const META_LIMIT: usize = 64 * 1024;
@@ -78,6 +78,23 @@ fn checksum(start: u64, bytes: &[u8]) -> u32 {
     h.finalize()
 }
 
+// Redundant backlink, independently checksummed. It is never sufficient
+// for discovery: only an unbroken forward chain can publish a transaction.
+fn footer(start: u64, end: u64) -> [u8; FOOTER as usize] {
+    let mut bytes = [0; FOOTER as usize];
+    bytes[..8].copy_from_slice(&start.to_le_bytes());
+    bytes[8..12].copy_from_slice(&checksum(end, &start.to_le_bytes()).to_le_bytes());
+    bytes[12..].copy_from_slice(b"CMIT");
+    bytes
+}
+
+fn backlink(file: &File, lower: u64, end: u64) -> Result<bool> {
+    let mut bytes = [0; FOOTER as usize];
+    at(file, end - FOOTER, &mut bytes)?;
+    let start = u64le(&bytes);
+    Ok(start >= lower && start <= end - FOOTER && bytes == footer(start, end))
+}
+
 impl Store {
     pub fn open(path: &Path, write: bool) -> Result<Self> {
         let file = OpenOptions::new().read(true).write(write).open(path)?;
@@ -107,7 +124,18 @@ impl Store {
             let mut link = [0; PREFIX as usize];
             at(&file, end, &mut link)?;
             let next = u64le(&link);
-            if checksum(end, &link[..12]) != u32le(&link[12..]) || next > len {
+            if checksum(end, &link[..12]) != u32le(&link[12..]) {
+                // Do not turn interior damage into a destructive truncation.
+                // A torn prefix has no published footer. Inspect the two
+                // possible boundaries only as a veto, never for recovery.
+                if backlink(&file, end, len)?
+                    || (next >= end + PREFIX + FOOTER && next < len && backlink(&file, end, next)?)
+                {
+                    return Err(Error::Corrupt("broken link before a committed footer"));
+                }
+                break;
+            }
+            if next > len {
                 break;
             }
             let id = u32le(&link[8..]);
@@ -117,9 +145,9 @@ impl Store {
             {
                 return Err(Error::Corrupt("invalid transaction link"));
             }
-            let mut footer = [0; FOOTER as usize];
-            at(&file, next - FOOTER, &mut footer)?;
-            if &footer[4..] != b"CMIT" || u32le(&footer) != checksum(next, &link) {
+            let mut found = [0; FOOTER as usize];
+            at(&file, next - FOOTER, &mut found)?;
+            if found != footer(end, next) {
                 if next == len {
                     break;
                 }
@@ -315,9 +343,7 @@ impl Store {
         self.file.sync_all()?;
         options.check()?;
         self.file.seek(SeekFrom::Start(end - FOOTER))?;
-        let mut marker = *b"\0\0\0\0CMIT";
-        marker[..4].copy_from_slice(&checksum(end, &link).to_le_bytes());
-        self.file.write_all(&marker)?;
+        self.file.write_all(&footer(self.end, end))?;
         self.file.sync_all()?;
         Ok(())
     }

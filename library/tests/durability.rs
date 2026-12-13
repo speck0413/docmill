@@ -186,3 +186,134 @@ fn a_writer_and_many_readers_only_observe_whole_documents() {
         }
     });
 }
+
+// v1's link is written after its payload. A crash can leave a hole, a
+// partially overwritten link, or a partially persisted commit marker.
+#[test]
+fn torn_link_footer_and_garbage_tail_are_recoverable() {
+    let tmp = Temp::new();
+    let lib = Library::create(tmp.file()).unwrap();
+    let opts = AddOptions::default();
+    lib.add_bytes(b"old", "first.md", &opts).unwrap();
+    let start = fs::metadata(tmp.file()).unwrap().len() as usize;
+    lib.add_bytes(b"DOCMILL-LIB\0\x01\0\0\0CMIT", "second.md", &opts)
+        .unwrap();
+    let complete = fs::read(tmp.file()).unwrap();
+    let check = |bytes: &[u8]| {
+        let copy = tmp.0.join("torn");
+        fs::write(&copy, bytes).unwrap();
+        let old = Library::open(&copy).unwrap();
+        assert_eq!(old.list().unwrap().len(), 1);
+        assert_eq!(old.raw(1).unwrap(), b"old");
+        assert!(old.raw(2).is_err());
+        let added = old.add_bytes(b"replacement", "ok.md", &opts).unwrap();
+        assert_eq!(added.id, 2);
+        assert_eq!(old.raw(2).unwrap(), b"replacement");
+    };
+    for cut in 0..=16 {
+        let mut bytes = complete[..complete.len() - 16].to_vec();
+        bytes[start + cut..start + 16].fill(0);
+        check(&bytes);
+    }
+    for i in complete.len() - 16..complete.len() {
+        let mut bytes = complete.clone();
+        bytes[i] ^= 0x40;
+        check(&bytes);
+    }
+    let mut bytes = complete[..start].to_vec();
+    bytes.extend_from_slice(b"uncommitted trailing junk ending CMIT");
+    check(&bytes);
+}
+
+#[test]
+fn a_damaged_interior_link_must_not_silently_discard_later_commits() {
+    let tmp = Temp::new();
+    let lib = Library::create(tmp.file()).unwrap();
+    let opts = AddOptions::default();
+    for word in ["first", "second", "third"] {
+        lib.add_bytes(word.as_bytes(), "data.md", &opts).unwrap();
+    }
+    let good = fs::read(tmp.file()).unwrap();
+    for n in 16..32 {
+        let mut bytes = good.clone();
+        bytes[n] ^= 1; // damage each byte of the first link
+        fs::write(tmp.file(), &bytes).unwrap();
+        assert!(Library::open(tmp.file()).is_err());
+        assert!(lib.add_bytes(b"new", "fourth.md", &opts).is_err());
+        assert_eq!(fs::read(tmp.file()).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn damaged_pages_postings_and_directory_are_detected_on_access() {
+    let tmp = Temp::new();
+    let lib = Library::create(tmp.file()).unwrap();
+    lib.add_bytes(b"calibration", "sample.md", &Default::default())
+        .unwrap();
+    let bytes = fs::read(tmp.file()).unwrap();
+    let flip = |n: usize| {
+        let mut damaged = bytes.clone();
+        damaged[n] ^= 1;
+        fs::write(tmp.file(), damaged).unwrap();
+    };
+    // Markdown starts immediately after the original. For a one-term index
+    // the very first posting immediately precedes the only term entry.
+    flip(16 + 16 + 11);
+    assert!(lib.read(1, Read::Page(1), 40).is_err());
+    let term = bytes
+        .windows(12)
+        .position(|w| w == b"\x0bcalibration")
+        .unwrap();
+    flip(term - 1);
+    assert!(lib.search("calibration", &Default::default()).is_err());
+    flip(bytes.len() - 16 - 260);
+    assert!(lib.list().is_err());
+    flip(12);
+    assert!(Library::open(tmp.file()).is_err());
+}
+
+#[test]
+#[ignore = "larger directory, 1057 durable commits and a high frequency term"]
+fn large_directory_and_multi_block_postings() {
+    let tmp = Temp::new();
+    let lib = Library::create(tmp.file()).unwrap();
+    let opts = AddOptions::default();
+    for n in 1..=1056 {
+        assert_eq!(
+            lib.add_bytes(format!("sample key{n}").as_bytes(), "small.md", &opts)
+                .unwrap()
+                .id,
+            n
+        );
+    }
+    let mut table = "Name,Comment\n".to_owned();
+    for n in 1..=32768 {
+        table.push_str(&format!("K{n},frequent\n"));
+    }
+    let doc = lib.add_bytes(table.as_bytes(), "large.csv", &opts).unwrap();
+    assert_eq!(doc.chunks, 4096);
+    let live = Library::open(tmp.file()).unwrap();
+    assert_eq!(live.list().unwrap().len(), 1057);
+    for i in [1, 32, 33, 1024, 1025, 1056] {
+        assert_eq!(live.raw(i).unwrap(), format!("sample key{i}").as_bytes());
+        lib.remove(i).unwrap();
+        assert!(live.info(i).is_err());
+    }
+    let hits = live
+        .search(
+            "frequent",
+            &SearchOptions {
+                limit: 5,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(hits.len(), 5);
+    assert!(hits.iter().all(|h| h.doc_id == doc.id));
+    let now = std::time::Instant::now();
+    for _ in 0..200 {
+        let text = live.read(1026, Read::Page(1), 256).unwrap();
+        assert_eq!(text.text, "sample key1026");
+    }
+    eprintln!("200 1-K-document reads {:?}", now.elapsed());
+}
