@@ -13,6 +13,7 @@ struct Stats {
     tokens: Bag,
     cells: Bag,
     positions: Bag,
+    figures: Bag,
 }
 fn normalized(t: &str) -> String {
     t.nfkc()
@@ -32,6 +33,7 @@ fn stats(s: &str) -> Stats {
         match e {
             Event::Start(Tag::Image { .. }) => {
                 image = true;
+                *a.figures.entry(page.to_string()).or_default() += 1;
                 a.counts[2] += 1
             }
             Event::End(TagEnd::Image) => image = false,
@@ -120,7 +122,7 @@ pub fn run(dir: &Path, out: &Path) -> Result<()> {
     inputs.sort();
     ensure!(!inputs.is_empty(), "no reference pairs");
     let mut table = String::from(
-        "# Corpus evaluation\n\nPercent Dice overlap of normalized adjacent word pairs and of nonempty whole cells, counting repetitions. Counts show generated / reference. Position also requires the same page, table ordinal on that page, row and column. A dash means neither has cells.\n\n| File | Text % | Headings | Tables | Figures | List items | Cells % | Position % | ms | ms/page |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n",
+        "# Corpus evaluation\n\nPercent Dice overlap of normalized adjacent word pairs and of nonempty whole cells, counting repetitions. Counts show generated / reference. Position also requires the same page, table ordinal on that page, row and column. A dash means neither has cells.\n\n| File | Text % | Headings | Tables | Figures | List items | Cells % | Position % | Same-page figures | ms | ms/page |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n",
     );
     for p in inputs {
         let name = p.file_name().unwrap().to_string_lossy();
@@ -142,8 +144,13 @@ pub fn run(dir: &Path, out: &Path) -> Result<()> {
                 dice(&a.positions, &b.positions)
             )
         };
+        let matched: usize = a
+            .figures
+            .iter()
+            .map(|(p, n)| (*n).min(*b.figures.get(p).unwrap_or(&0)))
+            .sum();
         row += &format!(
-            " {score} | {ms:.2} | {:.2} |\n",
+            " {score} | {matched} | {ms:.2} | {:.2} |\n",
             ms / doc.pages.len().max(1) as f64
         );
         eprint!("{row}");
@@ -161,6 +168,7 @@ mod tests {
             "<!-- page: 1 -->\n\n## [One](remote) two\n- three\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n![Image](foo)",
         );
         assert_eq!(a.counts, [1, 1, 1, 1]);
+        assert_eq!(a.figures["1"], 1);
         assert_eq!(
             dice(&a.cells, &stats("| A | B |\n|---|---|\n| 1 | 3 |").cells),
             75.0

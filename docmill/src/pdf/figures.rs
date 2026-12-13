@@ -4,7 +4,7 @@ type Rect = [f32; 4];
 pub(super) fn inside([l, t, r, b]: Rect, [x, y, u, v]: Rect) -> bool {
     (l..=r).contains(&((x + u) * 0.5)) && (t..=b).contains(&((y + v) * 0.5))
 }
-fn union(a: Rect, b: Rect) -> Rect {
+pub(super) fn union(a: Rect, b: Rect) -> Rect {
     [
         a[0].min(b[0]),
         a[1].min(b[1]),

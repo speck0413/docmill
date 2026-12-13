@@ -463,7 +463,7 @@ fn flow(rows: Vec<Vec<Part>>, base: f32, out: &mut Vec<Block>) {
         prev = Some(p)
     }
 }
-pub(super) fn assemble(d: &mut Document, cs: Vec<Canvas>, data: &[u8]) {
+pub(super) fn assemble(d: &mut Document, cs: Vec<Canvas>, pdf: Option<&RenderPdf>) {
     let mut sizes = HashMap::new();
     let mut margins = HashMap::new();
     let signature = |cell: &Cell, y: f32| {
@@ -494,9 +494,15 @@ pub(super) fn assemble(d: &mut Document, cs: Vec<Canvas>, data: &[u8]) {
         .map_or(10., |(k, _)| k as f32)
         .max(1.);
     let count = cs.len();
-    let pdf = RenderPdf::new(data.to_vec()).ok();
     for mut c in cs {
-        let mut placed = figures::extract(d, &mut c, pdf.as_ref());
+        #[cfg(feature = "full")]
+        if let Some(pdf) = pdf
+            && learned::assemble(d, &mut c, pdf, base)
+        {
+            d.pages.push(c.page);
+            continue;
+        }
+        let mut placed = figures::extract(d, &mut c, pdf);
         let mut page = c.page;
         placed.extend(c.pics.into_iter().map(|(r, b)| (r[1], b)));
         let mut parts: Vec<_> = page
@@ -548,3 +554,6 @@ fn compact_assets(d: &mut Document) {
         }
     }
 }
+
+#[cfg(feature = "full")]
+mod learned;

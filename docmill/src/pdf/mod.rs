@@ -3,7 +3,11 @@ use lopdf::{Dictionary as Dict, Document as Pdf, Object as Obj, Stream, content:
 use std::collections::HashMap;
 mod figures;
 mod font;
+#[cfg(feature = "full")]
+mod heron;
 mod layout;
+#[cfg(feature = "full")]
+mod post;
 use font::Font;
 fn get<'a>(d: &'a Pdf, r: &'a Dict, k: &[u8]) -> Option<&'a Obj> {
     r.get_deref(k, d).ok()
@@ -92,6 +96,8 @@ struct Engine<'a> {
 }
 #[derive(Default)]
 struct Canvas {
+    #[cfg(feature = "full")]
+    detected: Vec<heron::Region>,
     page: Page,
     rules: Vec<[f32; 4]>,
     pics: Vec<([f32; 4], Block)>,
@@ -528,7 +534,15 @@ pub fn read(out: &mut Document, data: &[u8]) -> Result<()> {
         }
         canvases.push(c)
     }
-    layout::assemble(out, canvases, data);
+    let pdf = RenderPdf::new(data.to_vec()).ok();
+    #[cfg(feature = "full")]
+    if let Some(pdf) = &pdf {
+        heron::infer(pdf, &mut canvases)?;
+    } else {
+        out.warnings
+            .push("layout unavailable: cannot open page renderer".into());
+    }
+    layout::assemble(out, canvases, pdf.as_ref());
     Ok(())
 }
 
