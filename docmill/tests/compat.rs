@@ -106,10 +106,27 @@ fn replay(dir: &Path, failures: &mut Vec<String>) {
         {
             continue;
         }
-        let model = docmill::DoclingDocument(
+        let mut model = docmill::DoclingDocument(
             serde_json::from_reader(std::io::BufReader::new(fs::File::open(&path).unwrap()))
                 .unwrap(),
         );
+        let referenced = fs::read_to_string(path.with_extension("md")).unwrap();
+        let stem = path.file_stem().unwrap().to_str().unwrap();
+        // Absolute reference directories depend on where save_as_markdown ran.
+        let dir = referenced
+            .split_once("![Image](")
+            .and_then(|(_, tail)| tail.split_once(&format!("{stem}_artifacts/")))
+            .map_or("", |(dir, _)| dir);
+        let assets = model.reference_images(stem, Path::new(dir)).unwrap();
+        for a in assets {
+            assert_eq!(
+                image::image_dimensions(path.parent().unwrap().join(&a.path)).unwrap(),
+                (a.width, a.height)
+            );
+        }
+        if model.markdown(ImageMode::Referenced) != referenced {
+            failures.push(format!("{} referenced", path.display()))
+        }
         let got = model.markdown(ImageMode::Placeholder);
         let want = fs::read_to_string(path.with_extension("placeholder.md")).unwrap();
         if got != want {

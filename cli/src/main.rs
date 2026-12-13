@@ -1,8 +1,8 @@
 use anyhow::{Context, Result, bail};
 use docmill::{ImageMode, Output};
-use std::{env, path::Path};
+use std::{env, fs, path::Path};
 mod eval;
-const HELP: &str = "usage: docmill convert <file> [--to md|json|text] [--image-export-mode placeholder|referenced|embedded] [-o <dir>] | docmill eval <REFERENCE> [-o EVAL.md]";
+const HELP: &str = "usage: docmill convert <file> [--to md|json|text] [--from docling-json] [--pdf-spacing native|docling] [--image-export-mode placeholder|referenced|embedded] [-o <dir>] | docmill eval <REFERENCE> [-o EVAL.md]";
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match &args[..] {
@@ -10,9 +10,19 @@ fn main() -> Result<()> {
             let mut out = Path::new(".");
             let mut format = Output::Markdown;
             let mut mode = ImageMode::Embedded;
+            let mut replay = false;
+            let mut settings = docmill::Options::default();
             for pair in options.chunks(2) {
                 let arg = pair.get(1).context(HELP)?;
                 match pair[0].to_str() {
+                    Some("--from") if arg == "docling-json" => replay = true,
+                    Some("--pdf-spacing") => {
+                        settings.docling_spacing = match arg.to_str() {
+                            Some("docling") => true,
+                            Some("native") => false,
+                            _ => bail!(HELP),
+                        }
+                    }
                     Some("-o" | "--output") => out = Path::new(arg),
                     Some("--to") => {
                         format = match arg.to_str() {
@@ -33,7 +43,66 @@ fn main() -> Result<()> {
                     _ => bail!(HELP),
                 }
             }
-            let d = docmill::convert(path)?;
+            let source = Path::new(path);
+            let stem = source
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .context("missing filename")?;
+            let target = out.join(format!(
+                "{stem}.{}",
+                match format {
+                    Output::Markdown => "md",
+                    Output::Json => "json",
+                    Output::Text => "txt",
+                }
+            ));
+            if target.exists() && target.canonicalize()? == source.canonicalize()? {
+                bail!("output would overwrite the input, choose another -o directory")
+            }
+            if replay {
+                let mut model = docmill::DoclingDocument(serde_json::from_reader(
+                    std::io::BufReader::new(fs::File::open(source)?),
+                )?);
+                anyhow::ensure!(
+                    model.0["schema_name"] == "DoclingDocument" && model.0["body"].is_object(),
+                    "expected DoclingDocument JSON"
+                );
+                fs::create_dir_all(out)?;
+                if mode == ImageMode::Referenced && format != Output::Text {
+                    fs::create_dir_all(out.join(format!("{stem}_artifacts")))?;
+                    for a in model.reference_images(
+                        stem,
+                        if out.is_absolute() {
+                            out
+                        } else {
+                            Path::new("")
+                        },
+                    )? {
+                        fs::write(out.join(a.path), a.png)?;
+                    }
+                }
+                if mode == ImageMode::Placeholder
+                    && format == Output::Json
+                    && let Some(pics) = model.0["pictures"].as_array_mut()
+                {
+                    for pic in pics {
+                        if let Some(v) = pic.as_object_mut() {
+                            v.remove("image");
+                        }
+                    }
+                }
+                fs::write(
+                    &target,
+                    match format {
+                        Output::Markdown => model.markdown(mode),
+                        Output::Text => model.text(),
+                        Output::Json => model.json(),
+                    },
+                )?;
+                println!("{}", target.display());
+                return Ok(());
+            }
+            let d = docmill::convert_with_options(path, settings)?;
             for w in &d.warnings {
                 eprintln!("warning: {w}")
             }

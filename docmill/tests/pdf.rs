@@ -291,3 +291,27 @@ fn tables_with_same_width_and_intervening_text() {
         "{m}"
     );
 }
+
+#[test]
+fn script_spacing_and_page_provenance() {
+    let bytes = pdf(&["BT /F 10 Tf 20 400 Td (I) Tj /F 7 Tf 3 Ts (2) Tj /F 10 Tf 0 Ts (C) Tj ET"]);
+    let d = parse("pdf", &bytes).unwrap();
+    let model = d.model(docmill::ImageMode::Placeholder);
+    assert!(d.to_markdown().contains("I2C"));
+    let prov = &model.0["texts"][0]["prov"][0];
+    assert_eq!(prov["page_no"], 1);
+    assert_eq!(prov["bbox"]["l"], 20.0);
+    let spaced = docmill::parse_with_options(
+        "pdf",
+        &bytes,
+        docmill::Options {
+            docling_spacing: true,
+        },
+    )
+    .unwrap();
+    assert!(
+        spaced.to_markdown().contains("I 2 C"),
+        "{}",
+        spaced.to_markdown()
+    );
+}

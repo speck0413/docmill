@@ -368,3 +368,36 @@ impl Document {
         Ok(path)
     }
 }
+impl DoclingDocument {
+    /// Convert embedded picture data to PNG artifacts. External URIs are never opened.
+    /// Paths come from the caller's output stem, never from JSON.
+    pub fn reference_images(&mut self, stem: &str, dir: &Path) -> Result<Vec<Asset>> {
+        anyhow::ensure!(
+            Path::new(stem).file_name().and_then(|s| s.to_str()) == Some(stem),
+            "invalid output stem"
+        );
+        let mut assets = vec![];
+        for (i, picture) in self.0["pictures"]
+            .as_array_mut()
+            .context("missing pictures")?
+            .iter_mut()
+            .enumerate()
+        {
+            let Some(encoded) = picture["image"]["uri"]
+                .as_str()
+                .filter(|s| s.starts_with("data:image/"))
+                .and_then(|s| s.split_once(";base64,"))
+                .map(|(_, v)| v)
+            else {
+                continue;
+            };
+            let bytes = STANDARD.decode(encoded)?;
+            let img = image::load_from_memory(&bytes)?;
+            let asset = Asset::encode(stem, i, &img)?;
+            picture["image"]["uri"] =
+                json!(dir.join(&asset.path).to_string_lossy().replace('\\', "/"));
+            assets.push(asset);
+        }
+        Ok(assets)
+    }
+}

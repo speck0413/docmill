@@ -85,20 +85,32 @@ pub enum Block {
     Picture(usize),
     MissingPicture,
 }
+#[derive(Default, Clone, Copy, Debug)]
+pub struct Options {
+    /// In PDF, separate small raised numeric runs from surrounding words.
+    pub docling_spacing: bool,
+}
 pub fn convert(path: impl AsRef<Path>) -> Result<Document> {
+    convert_with_options(path, Options::default())
+}
+pub fn convert_with_options(path: impl AsRef<Path>, options: Options) -> Result<Document> {
     let p = path.as_ref();
     load(
         p.extension().and_then(|s| s.to_str()).unwrap_or_default(),
         &fs::read(p)?,
         Some(p),
+        options,
     )
     .with_context(|| p.display().to_string())
 }
 /// Convert in-memory bytes with an extension hint. Local image resolution is disabled.
 pub fn parse(ext: &str, data: &[u8]) -> Result<Document> {
-    load(ext, data, None)
+    parse_with_options(ext, data, Options::default())
 }
-fn load(ext: &str, data: &[u8], path: Option<&Path>) -> Result<Document> {
+pub fn parse_with_options(ext: &str, data: &[u8], options: Options) -> Result<Document> {
+    load(ext, data, None, options)
+}
+fn load(ext: &str, data: &[u8], path: Option<&Path>, options: Options) -> Result<Document> {
     let name = path
         .and_then(Path::file_stem)
         .and_then(|x| x.to_str())
@@ -116,7 +128,7 @@ fn load(ext: &str, data: &[u8], path: Option<&Path>) -> Result<Document> {
     d.hash = u64::from_be_bytes(Sha256::digest(data)[24..].try_into().unwrap());
     d.kind = kind.clone();
     match kind.as_str() {
-        "pdf" => pdf::read(&mut d, data)?,
+        "pdf" => pdf::read(&mut d, data, options)?,
         "docx" | "pptx" | "xlsx" => office::read(&mut d, data, &kind)?,
         "html" | "htm" | "md" | "markdown" => web::read(
             &mut d,
@@ -163,6 +175,23 @@ fn load(ext: &str, data: &[u8], path: Option<&Path>) -> Result<Document> {
         }
         _ => bail!("unsupported extension {ext}"),
     }
+    // Missing pictures occupy an ordinal, even when no asset was written.
+    for (ordinal, block) in d
+        .pages
+        .iter()
+        .flat_map(|p| &p.blocks)
+        .filter(|b| matches!(b, Block::Picture(_) | Block::MissingPicture))
+        .enumerate()
+    {
+        if let Block::Picture(i) = block {
+            let a = &mut d.assets[*i];
+            a.path = format!(
+                "{}_artifacts/image_{ordinal:06}_{}",
+                d.name,
+                a.path.rsplit('_').next().unwrap()
+            );
+        }
+    }
     Ok(d)
 }
 pub(crate) fn escape(s: &str) -> String {
@@ -194,25 +223,31 @@ impl Document {
         self.image(image::load_from_memory(bytes).ok())
     }
     fn image(&mut self, img: Option<image::DynamicImage>) -> Block {
-        let mut png = Cursor::new(Vec::new());
-        let Some(img) = img.filter(|i| i.write_to(&mut png, image::ImageFormat::Png).is_ok())
-        else {
+        let i = self.assets.len();
+        if let Some(asset) = img.and_then(|img| Asset::encode(&self.name, i, &img).ok()) {
+            self.assets.push(asset);
+            Block::Picture(i)
+        } else {
             self.warnings
                 .push("unavailable or unsupported image".into());
-            return Block::MissingPicture;
-        };
+            Block::MissingPicture
+        }
+    }
+}
+impl Asset {
+    fn encode(stem: &str, i: usize, img: &image::DynamicImage) -> Result<Self> {
+        let mut png = Cursor::new(Vec::new());
+        img.write_to(&mut png, image::ImageFormat::Png)?;
         let hash: String = Sha256::digest(img.as_bytes())
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect();
-        let i = self.assets.len();
-        self.assets.push(Asset {
+        Ok(Asset {
             width: img.width(),
             height: img.height(),
-            path: format!("{}_artifacts/image_{i:06}_{hash}.png", self.name),
+            path: format!("{stem}_artifacts/image_{i:06}_{hash}.png"),
             png: png.into_inner(),
-        });
-        Block::Picture(i)
+        })
     }
 }
 fn fence(s: &str, min: usize) -> String {

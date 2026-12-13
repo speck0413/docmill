@@ -736,14 +736,8 @@ fn compact_assets(d: &mut Document) {
         .collect::<Vec<_>>();
     for b in d.pages.iter_mut().flat_map(|p| &mut p.blocks) {
         if let Block::Picture(i) = b {
-            let mut a = old[*i].take().expect("unique PDF asset per paint");
+            let a = old[*i].take().expect("unique PDF asset per paint");
             *i = d.assets.len();
-            a.path = format!(
-                "{}_artifacts/image_{:06}_{}",
-                d.name,
-                *i,
-                a.path.rsplit('_').next().unwrap()
-            );
             d.assets.push(a);
         }
     }

@@ -458,7 +458,7 @@ fn decode_pixels(doc: &Pdf, st: &Stream) -> Option<image::DynamicImage> {
         _ => None,
     }
 }
-pub fn read(out: &mut Document, data: &[u8]) -> Result<()> {
+pub fn read(out: &mut Document, data: &[u8], options: crate::Options) -> Result<()> {
     let doc = Pdf::load_mem(data)?;
     let empty = Dict::new();
     let mut engine = Engine {
@@ -548,6 +548,29 @@ pub fn read(out: &mut Document, data: &[u8]) -> Result<()> {
         }
         canvases.push(c)
     }
+    // Keep native glyph strings intact for callers. Only layout sees these boundaries.
+    let mut restore = vec![];
+    if options.docling_spacing {
+        for (n, c) in canvases.iter_mut().enumerate() {
+            let cells = &mut c.page.cells;
+            for i in 1..cells.len().saturating_sub(1) {
+                let (a, b, z) = (&cells[i - 1], &cells[i], &cells[i + 1]);
+                if b.text.chars().all(|v| v.is_ascii_digit())
+                    && b.size < a.size * 0.9
+                    && b.size < z.size * 0.9
+                    && b.bbox[3] < a.bbox[3]
+                    && b.bbox[3] > a.bbox[1]
+                    && (b.bbox[0] - a.bbox[2]).abs() < a.size * 0.2
+                    && (z.bbox[0] - b.bbox[2]).abs() < z.size * 0.2
+                    && a.text.ends_with(char::is_alphabetic)
+                    && z.text.starts_with(char::is_alphabetic)
+                {
+                    restore.push((n, i, b.text.clone()));
+                    cells[i].text = format!(" {} ", b.text);
+                }
+            }
+        }
+    }
     let pdf = RenderPdf::new(data.to_vec()).ok();
     #[cfg(feature = "full")]
     if let Some(pdf) = &pdf {
@@ -557,6 +580,9 @@ pub fn read(out: &mut Document, data: &[u8]) -> Result<()> {
             .push("layout unavailable: cannot open page renderer".into());
     }
     layout::assemble(out, canvases, pdf.as_ref());
+    for (n, i, t) in restore {
+        out.pages[n].cells[i].text = t
+    }
     Ok(())
 }
 
