@@ -165,6 +165,7 @@ fn address_bits_in_wire_order_and_no_running_header() {
             .any(|s| s.contains("ti.com") || s.contains("REVISED"))
     );
     let bits = d.labels(13, "Figure 6-2.");
+    assert!(bits.contains(&"SCL (Continued)") && bits.contains(&"SDA (Continued)"));
     let row = bits
         .iter()
         .map(|s| s.trim_end_matches("(1)"))
@@ -509,6 +510,19 @@ fn distinguish_small_sections_addendum_titles_and_notes() {
         assert!(md.contains(date));
     }
     let md = a.page(45);
+    let reels = a.table(45, 0);
+    assert_eq!(
+        reels.iter().filter(|row| row.last() == Some(&"Q3")).count(),
+        1
+    );
+    assert_eq!(
+        reels
+            .iter()
+            .find(|row| row[0] == "ADS1115IDYNR")
+            .unwrap()
+            .last(),
+        Some(&"Q3")
+    );
     assert!(
         md.find("PACKAGE MATERIALS INFORMATION").unwrap()
             < md.find("TAPE AND REEL INFORMATION").unwrap()

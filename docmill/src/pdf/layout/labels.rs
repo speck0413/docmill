@@ -45,6 +45,16 @@ fn continuation(a: &Part, b: &Part) -> bool {
     {
         return true;
     }
+    // A signal name followed by a right-aligned parenthetical at a line
+    // break belongs to the signal, even across the row of data bits.
+    if a.t.chars().all(char::is_uppercase)
+        && b.t.starts_with('(')
+        && b.t.ends_with(')')
+        && b.t.contains(char::is_lowercase)
+        && (a.end - b.end).abs() < a.size * 0.5
+    {
+        return true;
+    }
     if centered
         && (b.t == "TYP" && a.t.parse::<f32>().is_ok()
             || a.t.contains(' ') && b.t.len() >= 4 && b.t.chars().all(char::is_uppercase)
