@@ -137,7 +137,7 @@ fn load(ext: &str, data: &[u8], path: Option<&Path>) -> Result<Document> {
                     })
                     .unwrap()
             };
-            let rows = csv::ReaderBuilder::new()
+            let rows: Vec<Vec<String>> = csv::ReaderBuilder::new()
                 .has_headers(false)
                 .flexible(true)
                 .delimiter(sep)
@@ -146,7 +146,11 @@ fn load(ext: &str, data: &[u8], path: Option<&Path>) -> Result<Document> {
                 .map(|r| r.map(|r| r.iter().map(String::from).collect()))
                 .collect::<Result<_, _>>()?;
             d.pages.push(Page {
-                blocks: vec![Block::Table(rows)],
+                blocks: if rows.is_empty() {
+                    vec![]
+                } else {
+                    vec![Block::Table(rows)]
+                },
                 ..Default::default()
             });
         }

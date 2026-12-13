@@ -247,11 +247,53 @@ fn word(d: &mut Document, z: &mut Parts) -> Result<()> {
     d.pages.push(p);
     Ok(())
 }
+fn shape_bounds(n: Node) -> Option<[f32; 4]> {
+    let transform = find(n, "xfrm")?;
+    let x: f32 = prop(transform, "off", "x").parse().ok()?;
+    let y: f32 = prop(transform, "off", "y").parse().ok()?;
+    Some([
+        x,
+        y,
+        x + prop(transform, "ext", "cx").parse::<f32>().ok()?,
+        y + prop(transform, "ext", "cy").parse::<f32>().ok()?,
+    ])
+}
+// Placeholders inherit transforms from the slide layout, then the master.
+fn placeholders(z: &mut Parts, rels: &Links) -> BTreeMap<String, [f32; 4]> {
+    let mut result = BTreeMap::new();
+    let mut links_for_part = rels.clone();
+    for folder in ["slideLayouts", "slideMasters"] {
+        let Some(path) = links_for_part
+            .values()
+            .filter(|s| s.split('/').any(|p| p == folder))
+            .min()
+        else {
+            break;
+        };
+        if let Ok(s) = xml(z, path)
+            && let Ok(doc) = Xml::parse(&s)
+        {
+            for n in doc.descendants().filter(|n| n.has_tag_name("sp")) {
+                if let Some(ph) = find(n, "ph")
+                    && let Some(rect) = shape_bounds(n)
+                {
+                    result.entry(attr(ph, "idx").to_owned()).or_insert(rect);
+                }
+            }
+        }
+        links_for_part = links(z, path);
+    }
+    result
+}
 fn slide(d: &mut Document, z: &mut Parts, rels: &Links, p: &mut Page, root: Node) {
+    let inherited = placeholders(z, rels);
     for n in root
         .descendants()
         .filter(|x| matches!(x.tag_name().name(), "sp" | "pic" | "tbl"))
     {
+        let bounds = shape_bounds(n)
+            .or_else(|| find(n, "ph").and_then(|ph| inherited.get(attr(ph, "idx")).copied()))
+            .unwrap_or([0., 0., p.width, p.height]);
         match n.tag_name().name() {
             "pic" => pictures(d, z, rels, p, n),
             "tbl" => p.blocks.push(table(n)),
@@ -285,6 +327,7 @@ fn slide(d: &mut Document, z: &mut Parts, rels: &Links, p: &mut Page, root: Node
                 }
             }
         }
+        p.bounds.resize(p.blocks.len(), bounds);
     }
 }
 fn coord(s: &str) -> Option<(usize, usize)> {

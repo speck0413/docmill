@@ -151,8 +151,12 @@ impl<'a> Writer<'a> {
             } else if j != first && !string(&c["text"]).trim().is_empty() {
                 body[i] = true
             }
-            for k in i..index(&c["end_row_offset_idx"]).min(h) {
-                rows[k][j..end].fill(text.clone());
+            for row in rows
+                .iter_mut()
+                .take(index(&c["end_row_offset_idx"]))
+                .skip(i)
+            {
+                row[j..end].fill(text.clone());
             }
         }
         let mut count = (0..h)
@@ -320,6 +324,34 @@ impl DoclingDocument {
         self.render(ImageMode::Placeholder, true, false)
     }
     pub fn json(&self) -> String {
-        serde_json::to_string_pretty(&self.0).unwrap()
+        // The computed grid repeats merged cells. Rebuild only for JSON export.
+        let mut copy = self.0.clone();
+        if let Some(tables) = copy["tables"].as_array_mut() {
+            for t in tables {
+                let data = &mut t["data"];
+                let (rows, cols) = (index(&data["num_rows"]), index(&data["num_cols"]));
+                if rows.saturating_mul(cols) > 5_000_000 {
+                    continue;
+                }
+                let mut grid = vec![vec![V::Null; cols]; rows];
+                for c in array(&data["table_cells"]) {
+                    for row in grid
+                        .iter_mut()
+                        .take(index(&c["end_row_offset_idx"]))
+                        .skip(index(&c["start_row_offset_idx"]))
+                    {
+                        for v in row
+                            .iter_mut()
+                            .take(index(&c["end_col_offset_idx"]))
+                            .skip(index(&c["start_col_offset_idx"]))
+                        {
+                            *v = c.clone()
+                        }
+                    }
+                }
+                data["grid"] = V::Array(grid.into_iter().map(V::Array).collect());
+            }
+        }
+        serde_json::to_string_pretty(&copy).unwrap()
     }
 }

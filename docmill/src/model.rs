@@ -95,6 +95,7 @@ impl DoclingDocument {
             _ => unreachable!(),
         };
         item["label"] = json!("table");
+        item["annotations"] = json!([]);
         floating(&mut item);
         let path = self.push(parent, "tables", item);
         let mut cells = vec![];
@@ -122,7 +123,7 @@ impl DoclingDocument {
                 cells.push(cell)
             }
         }
-        let mut data = json!({"num_rows":rows,"num_cols":cols});
+        let mut data = json!({"num_rows":rows,"num_cols":cols,"orientation":"rot_0"});
         data["table_cells"] = V::Array(cells);
         self.0.pointer_mut(&path[1..]).unwrap()["data"] = data;
         path
@@ -137,6 +138,9 @@ impl DoclingDocument {
                 "xlsx" => root = self.group(&root, "sheet", &page.name),
                 _ => {}
             }
+        }
+        if doc.kind == "docx" && matches!(page.blocks.first(),Some(Block::Heading(n,_)) if *n>=2) {
+            root = self.group(&root, "section", "header-0")
         }
         let mut lists: Vec<(String, String)> = vec![];
         let mut sections: Vec<(usize, String)> = vec![];
@@ -171,8 +175,17 @@ impl DoclingDocument {
                     parent = root.clone();
                     v
                 }
+                Block::Inline(r) if r.len() == 1 && !r[0].code => {
+                    let mut v = text_item("text", &r[0].text);
+                    props(&r[0], &mut v);
+                    if doc.kind == "docx" && v.get("formatting").is_none() {
+                        v["formatting"] = json!({"bold":false,"italic":false,"underline":false,"strikethrough":false,"script":"baseline"})
+                    }
+                    v
+                }
                 Block::Inline(r) => {
                     self.inline(&parent, r);
+                    caption = None;
                     lists.clear();
                     continue;
                 }
@@ -198,14 +211,16 @@ impl DoclingDocument {
                                 props(&r[0], &mut v);
                                 v
                             } else {
-                                runs = Some(r);
+                                if !r.is_empty() {
+                                    runs = Some(r);
+                                }
                                 text_item("list_item", "")
                             }
                         }
                         _ => unreachable!(),
                     };
                     v["enumerated"] = json!(marker.starts_with(char::is_numeric));
-                    v["marker"] = json!(marker);
+                    v["marker"] = json!(if marker == "-" { "" } else { marker });
                     v
                 }
                 _ => json!({"prov":[]}),
@@ -269,7 +284,10 @@ impl DoclingDocument {
             if let Some(list) = lists.last_mut() {
                 list.1 = path.clone()
             }
-            if let Block::Heading(n, _) = b {
+            if let Block::Heading(n, _) = b
+                && doc.kind != "pptx"
+                && doc.kind != "pdf"
+            {
                 sections.push((*n, path.clone()))
             }
             caption = matches!(b, Block::Caption(_)).then_some(path);

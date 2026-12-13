@@ -438,6 +438,7 @@ dependencies = [
  "anyhow",
  "docmill",
  "pulldown-cmark",
+ "serde_json",
  "unicode-normalization",
 ]
 

@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 docmill = { path = "../docmill" }
 anyhow = "1"
+serde_json = "1"
 unicode-normalization = "0.1"
 pulldown-cmark = { version = "0.13", default-features = false }
 

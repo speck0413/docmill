@@ -39,6 +39,10 @@ fn stats(s: &str) -> Stats {
                 a.counts[2] += 1
             }
             Event::End(TagEnd::Image) => image = false,
+            Event::Html(t) if t.trim() == "<!-- image -->" => {
+                *a.figures.entry(page.to_string()).or_default() += 1;
+                a.counts[2] += 1
+            }
             Event::Start(Tag::Heading { .. }) => a.counts[0] += 1,
             Event::Html(t) if t.starts_with("<!-- page: ") => {
                 if let Some(n) = t.split_whitespace().nth(2).and_then(|s| s.parse().ok()) {
@@ -154,58 +158,104 @@ fn files(dir: &Path, v: &mut Vec<PathBuf>) -> Result<()> {
             files(&p, v)?
         } else if x.file_type()?.is_file()
             && !p.to_string_lossy().ends_with(".docling.md")
-            && p.with_extension("docling.md").is_file()
+            && matches!(
+                p.extension().and_then(|s| s.to_str()),
+                Some("pdf" | "html" | "htm" | "docx" | "pptx" | "xlsx" | "csv" | "md" | "markdown")
+            )
         {
             v.push(p)
         }
     }
     Ok(())
 }
+fn lines(s: &str) -> Bag {
+    let mut counts = Bag::new();
+    for line in s.split('\n').filter(|l| !l.is_empty()) {
+        *counts.entry(line.to_owned()).or_default() += 1
+    }
+    counts
+}
 pub fn run(dir: &Path, out: &Path) -> Result<()> {
-    let mut inputs = vec![];
-    files(dir, &mut inputs)?;
-    inputs.sort();
-    ensure!(!inputs.is_empty(), "no reference pairs");
-    let mut table = String::from(
-        "# Corpus evaluation\n\nPercent Dice overlap of normalized adjacent word pairs and of nonempty whole cells, counting repetitions. Ordered is token LCS Dice within matching pages, pooled by document. Counts show generated / reference. Position also requires the same page, table ordinal on that page, row and column. A dash means neither has cells.\n\n| File | Text % | Ordered % | Headings | Tables | Figures | List items | Cells % | Position % | Same-page figures | ms | ms/page |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n",
+    use docmill::{DoclingDocument, ImageMode};
+    use std::fmt::Write;
+    let raw = dir.join("docling-raw");
+    let times: serde_json::Value = serde_json::from_slice(&fs::read(raw.join("TIMES.json"))?)?;
+    ensure!(
+        fs::read(raw.join("VERSIONS.json"))? == include_bytes!("../../VERSIONS.json"),
+        "reference versions changed"
     );
+    let docs = dir.join("corpus/docs");
+    let mut inputs = vec![];
+    files(&docs, &mut inputs)?;
+    ensure!(!inputs.is_empty(), "no input documents");
+    inputs.sort();
+    let mut speeds = String::from("| File | Seconds | Docling seconds |\n|---|---:|---:|\n");
+    let mut table = String::from(
+        "| PDF | Lines % | Text % | Order % | Tables | Cells % | Position % | Figures | Same page |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|\n",
+    );
+    let mut formats = std::collections::BTreeMap::new();
     for p in inputs {
+        let rel = p.strip_prefix(&docs)?;
+        let key = rel.to_string_lossy().replace('\\', "/");
         let name = p.file_name().unwrap().to_string_lossy();
         let start = std::time::Instant::now();
         let doc = docmill::convert(&p)?;
-        let ms = start.elapsed().as_secs_f64() * 1000.;
-        let a = stats(&doc.to_markdown());
-        let b = stats(&fs::read_to_string(p.with_extension("docling.md"))?);
-        let mut row = format!(
-            "| {name} | {:.2} | {:.2} |",
-            dice(&a.tokens, &b.tokens),
-            ordered(&a, &b)
-        );
-        for (m, n) in a.counts.iter().zip(b.counts) {
-            row += &format!(" {m}/{n} |")
+        let model = doc.model(ImageMode::Placeholder);
+        let md = model.markdown(ImageMode::Placeholder);
+        let seconds = start.elapsed().as_secs_f64();
+        let reference = raw.join(rel);
+        let time = &times[&key]["seconds"];
+        writeln!(speeds, "| {name} | {seconds:.6} | {time} |")?;
+        eprintln!("{key} {seconds:.6}");
+        let want = fs::read_to_string(reference.with_extension("placeholder.md"))?;
+        if p.extension().unwrap() != "pdf" {
+            let counts = formats
+                .entry(p.extension().unwrap().to_string_lossy().into_owned())
+                .or_insert([0usize; 3]);
+            counts[0] += 1;
+            counts[1] += usize::from(md == want);
+            counts[2] += usize::from(
+                doc.markdown(ImageMode::Referenced)
+                    == fs::read_to_string(reference.with_extension("md"))?,
+            );
+            continue;
         }
-        let score = if a.cells.is_empty() && b.cells.is_empty() {
-            "— | —".into()
-        } else {
-            format!(
-                "{:.2} | {:.2}",
-                dice(&a.cells, &b.cells),
-                dice(&a.positions, &b.positions)
-            )
-        };
+        let reference_model = DoclingDocument(serde_json::from_reader(std::io::BufReader::new(
+            fs::File::open(reference.with_extension("json"))?,
+        ))?);
+        ensure!(
+            reference_model.markdown(ImageMode::Placeholder) == want,
+            "serializer disagrees with {name}"
+        );
+        let a = stats(&model.anchored(ImageMode::Placeholder));
+        let b = stats(&reference_model.anchored(ImageMode::Placeholder));
         let matched: usize = a
             .figures
             .iter()
             .map(|(p, n)| (*n).min(*b.figures.get(p).unwrap_or(&0)))
             .sum();
-        row += &format!(
-            " {score} | {matched} | {ms:.2} | {:.2} |\n",
-            ms / doc.pages.len().max(1) as f64
-        );
-        eprint!("{row}");
-        table += &row
+        writeln!(
+            table,
+            "| {name} | {:.2} | {:.2} | {:.2} | {}/{} | {:.2} | {:.2} | {}/{} | {matched} |",
+            dice(&lines(&md), &lines(&want)),
+            dice(&a.tokens, &b.tokens),
+            ordered(&a, &b),
+            a.counts[1],
+            b.counts[1],
+            dice(&a.cells, &b.cells),
+            dice(&a.positions, &b.positions),
+            a.counts[2],
+            b.counts[2]
+        )?;
     }
-    fs::write(out, table)?;
+    let mut result = String::from(
+        "# Raw Docling comparison\n\n| Format | Placeholder | Referenced |\n|---|---:|---:|\n",
+    );
+    for (kind, [n, a, b]) in formats {
+        writeln!(result, "| {kind} | {a}/{n} | {b}/{n} |")?
+    }
+    write!(result, "\n{table}\n{speeds}")?;
+    fs::write(out, result)?;
     Ok(())
 }
 #[cfg(test)]
