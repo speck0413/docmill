@@ -75,6 +75,17 @@ pub(super) fn order(rects: &[Rect], width: f32, height: f32, rules: &[Rect]) -> 
     if n > 256 {
         return (0..n).collect();
     }
+    // A centred notice, a wide diagram and left-aligned subsections
+    // can produce disjoint horizontal projections on a one-column page.
+    // When the ink occupies successive bands the vertical order is total.
+    let mut sorted = (0..n).collect::<Vec<_>>();
+    sorted.sort_by(|&i, &j| rects[i][1].total_cmp(&rects[j][1]));
+    if sorted.windows(2).all(|w| {
+        let (a, b) = (rects[w[0]], rects[w[1]]);
+        a[3] <= b[1] + 0.12 * (a[3] - a[1]).min(b[3] - b[1])
+    }) {
+        return sorted;
+    }
     let mut right = vec![None; n];
     let barriers: Vec<_> = rules
         .iter()

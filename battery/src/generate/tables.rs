@@ -567,3 +567,75 @@ pub(super) fn interrupted(p: &mut Plate, r: &mut Rng) {
     p.text("H", 10., left, start + 168., "All levels are typical.");
     p.case.must.push("All levels are typical.".into());
 }
+
+/// Adjacent short vertical strokes, a shaded bit header and a missing
+/// internal rule. Section text is painted in reverse stream order.
+pub(super) fn bitrows(p: &mut Plate, r: &mut Rng) {
+    let top = 92.;
+    let h = r.range(13., 18.);
+    let mut grid = Vec::new();
+    p.text("B", 10., 186., top - 4., "Table 1. Control fields");
+    for i in 0..=3 {
+        let y = top + i as f32 * h;
+        if i != 2 {
+            p.line(56., y, 552., y);
+        }
+        if i == 3 {
+            break;
+        }
+        let mut row = Vec::new();
+        for j in 0..=8 {
+            let x = 56. + 62. * j as f32;
+            p.line(x, y, x, y + h);
+            if j == 8 {
+                break;
+            }
+            let t = match i {
+                0 => format!("D{}", 7 - j),
+                1 => format!("F{}", r.int(8)),
+                _ => format!("({})", r.int(2)),
+            };
+            if i == 0 {
+                p.raw(&format!("q 0.91 g {x} {y} 62 {h} re f Q"))
+            }
+            p.text(
+                if i == 0 { "B" } else { "H" },
+                8.,
+                x + 25.,
+                y + h * 0.71,
+                &t,
+            );
+            row.push(t);
+        }
+        grid.push(row);
+    }
+    p.case.tables.push(Table::grid(&grid));
+    p.line(75., 184., 531., 184.);
+    p.line(75., 259., 531., 259.);
+    let lines = [
+        (55., 171., "1 Calibration"),
+        (289., 202., "Note"),
+        (80., 232., "Do not apply a reference during power up."),
+        (55., 288., "1.1 Test conditions"),
+        (55., 319., "Use the configuration listed below."),
+        (55., 389., "1.2 Procedure"),
+        (55., 421., "Start with the low range."),
+        (55., 623., "1.2.1 Correction factors"),
+        (55., 654., "Read back the complete register."),
+    ];
+    p.case.order.push("D7".into());
+    for &(_, _, s) in &lines {
+        p.case.order.push(s.into());
+    }
+    for (x, y, s) in lines.into_iter().rev() {
+        let head = s.starts_with('1');
+        p.text(
+            if head { "B" } else { "H" },
+            if head { 12. } else { 10. },
+            x,
+            y,
+            s,
+        )
+    }
+    p.case.no_figures = true;
+}

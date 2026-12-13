@@ -182,6 +182,24 @@ pub(super) fn grids(parts: &mut Vec<Part>, rules: &[[f32; 4]], out: &mut Vec<Pla
             groups.push((x, a, vec![y]))
         }
     }
+    // Repeated short segments still form an uninterrupted side. Combine
+    // only for connectivity. The original endpoints carry span evidence.
+    let mut edges = Vec::<[f32; 4]>::new();
+    for group in vertical.chunk_by(|a, b| (a[0] - b[0]).abs() < 0.45) {
+        let mut sorted = group.to_vec();
+        sorted.sort_by(|a, b| a[1].total_cmp(&b[1]));
+        for p in sorted {
+            if let Some(last) = edges.last_mut()
+                && (last[0] - p[0]).abs() < 0.7
+                && p[1] <= last[3] + 0.65
+                && p[1] >= last[1] - 0.1
+            {
+                last[3] = last[3].max(p[3]);
+            } else {
+                edges.push(p)
+            }
+        }
+    }
     groups.sort_by(|a, b| (b.1 - b.0).total_cmp(&(a.1 - a.0)));
     for (left, right, mut ys) in groups {
         unique(&mut ys);
@@ -199,7 +217,7 @@ pub(super) fn grids(parts: &mut Vec<Part>, rules: &[[f32; 4]], out: &mut Vec<Pla
         for i in 1..=ys.len() {
             if i < ys.len() {
                 let mid = (ys[i - 1] + ys[i]) / 2.;
-                if rules.iter().any(|[x, y, a, b]| {
+                if edges.iter().chain(rules).any(|[x, y, a, b]| {
                     a - x < 1.
                         && *x >= left - 2.
                         && *x <= right + 2.

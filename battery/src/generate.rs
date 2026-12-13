@@ -9,7 +9,7 @@ use pdf::Plate;
 use std::fmt::Write;
 
 pub const BOOKS: usize = 32;
-pub const PAGES: usize = 30;
+pub const PAGES: usize = 31;
 pub const TRAIN: usize = 24;
 pub const SEED: u64 = 0x6b71_5ca2_a311_94e8;
 
@@ -282,6 +282,10 @@ pub fn book(index: usize) -> (Vec<u8>, Vec<Case>) {
             29 => {
                 p.linked_footer(&mut r);
                 "links"
+            }
+            30 => {
+                tables::bitrows(&mut p, &mut r);
+                "bitrows"
             }
             _ => unreachable!(),
         };
