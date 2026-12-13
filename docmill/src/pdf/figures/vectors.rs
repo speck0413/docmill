@@ -32,13 +32,22 @@ fn sheet(c: &Canvas) -> Option<Rect> {
         return None;
     }
     let mut frame = None;
+    let mut horizontal = false;
+    let mut vertical = false;
     for &r in &c.rules {
         let [l, t, u, b] = r;
         // An outer drawing border usually has a second inset rule or a
         // title block. Ignore page-sized clipping and background fills.
         if l > 1. && u < w - 1. && t > 1. && b < h - 1. && (u - l > w * 0.82 || b - t > h * 0.82) {
+            horizontal |= u - l > w * 0.82;
+            vertical |= b - t > h * 0.82;
             frame = Some(frame.map_or(r, |p| union(p, r)));
         }
+    }
+    // A pair of running horizontal dividers around a landscape
+    // parts list also spans the page, but has no side rail.
+    if !horizontal || !vertical {
+        return None;
     }
     let [l, t, r, b] = frame?;
     let prose = c
@@ -110,7 +119,10 @@ pub(in crate::pdf) fn find(c: &Canvas) -> Option<Regions> {
     if !views.is_empty() {
         return Some(views);
     }
-    plots::find(c).or_else(|| titled(c))
+    plots::find(c)
+        .or_else(|| titled(c))
+        .or_else(|| inset_plates(c))
+        .or_else(|| clusters::find(c))
 }
 
 fn swap([l, t, r, b]: Rect) -> Rect {
@@ -208,3 +220,83 @@ fn titled(c: &Canvas) -> Option<Regions> {
         })
         .collect()
 }
+
+// A type of plate places a small left-aligned caption and a reference
+// line just *inside* an outer frame. Use its sides to find the correct
+// object, then crop to interior ink to leave the reference in the body.
+fn inset(c: &Canvas, p: &Cell) -> Option<Rect> {
+    let [x, y, u, v] = p.bbox;
+    let mut frame = None;
+    for &[l, t, r, b] in &c.rules {
+        if b - t > 0.75
+            || !(0.0..p.size * 1.1).contains(&(b - v))
+            || !(0.0..p.size * 1.5).contains(&(x - l))
+            || u > r
+            || r - l < c.page.width * 0.18
+        {
+            continue;
+        }
+        let side = |a: f32| {
+            c.rules
+                .iter()
+                .filter(|&&[i, top, j, z]| {
+                    j - i < 1. && (a - i).abs() < 1. && (b - z).abs() < 1. && y - top > 45.
+                })
+                .map(|p| p[1])
+                .max_by(f32::total_cmp)
+        };
+        if let (Some(a), Some(b)) = (side(l), side(r)) {
+            let top = a.max(b);
+            if c.rules.iter().any(|&[i, t, j, z]| {
+                (i - l).abs() < 1. && (t - top).abs() < 1. && (j - r).abs() < 1. && z - t < 1.
+            }) {
+                frame = Some([l, top, r, y]);
+                break;
+            }
+        }
+    }
+    let [l, t, r, _] = frame?;
+    let mut items = c.marks.iter().copied().filter(|&[a, z, b, q]| {
+        a > l + 1. && b < r - 1. && z > t + 1. && q < y && (b - a > 1. || q - z > 1.)
+    });
+    let start = items.next()?;
+    let mut count = 1;
+    let mut rect = items.fold(start, |a, b| {
+        count += 1;
+        union(a, b)
+    });
+    if count < 6 || rect[2] - rect[0] < 45. || rect[3] - rect[1] < 28. {
+        return None;
+    }
+    for cell in &c.page.cells {
+        let [a, z, b, q] = cell.bbox;
+        if a > l + 1.
+            && b < r - 1.
+            && z > t
+            && q < y
+            && cell.text.chars().count() <= 24
+            && !cell.text.trim().is_empty()
+        {
+            rect = union(rect, cell.bbox)
+        }
+    }
+    Some(rect)
+}
+fn inset_plates(c: &Canvas) -> Option<Regions> {
+    let caps = c
+        .page
+        .cells
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| caption(p))
+        .take(17)
+        .collect::<Vec<_>>();
+    if caps.is_empty() || caps.len() > 16 {
+        return None;
+    }
+    caps.into_iter()
+        .map(|(i, cap)| Some((Some(i), inset(c, cap)?)))
+        .collect()
+}
+
+mod clusters;

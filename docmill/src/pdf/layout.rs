@@ -183,6 +183,24 @@ fn unique(coords: &mut Vec<f32>) {
 }
 mod ruled;
 use ruled::grids;
+
+// Inspect the native linework before regions compete for cells.
+pub(super) fn native_tables(c: &Canvas) -> Vec<Placed> {
+    if c.rules.is_empty() {
+        return Vec::new();
+    }
+    let mut parts = c
+        .page
+        .cells
+        .iter()
+        .filter(|p| !p.text.trim().is_empty())
+        .map(Part::from)
+        .collect();
+    let mut placed = Vec::new();
+    grids(&mut parts, &c.rules, &mut placed);
+    placed
+}
+
 // Build line groups before graph traversal. An isolated wide space can
 // belong to an aligned table. Repeated long runs on both sides of a
 // gutter are stronger evidence for independent columns.

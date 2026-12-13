@@ -198,19 +198,7 @@ fn match_cells(page: &Page, rect: Rect, pred: tableformer::Cells) -> Option<Vec<
 // heading or break a table in half. Resolve physically connected grids
 // on the page before assigning text to the remaining regions.
 fn physical_tables(c: &mut Canvas) {
-    if c.rules.is_empty() {
-        return;
-    }
-    let mut parts = c
-        .page
-        .cells
-        .iter()
-        .filter(|p| !p.text.trim().is_empty())
-        .map(Part::from)
-        .collect();
-    let mut placed = Vec::new();
-    grids(&mut parts, &c.rules, &mut placed);
-    for (_, block, rect) in placed {
+    for (_, block, rect) in native_tables(c) {
         let Block::Table(grid) = block else { continue };
         // A small grid inside a drawing may be a legend or a title
         // block. Keep the image intact in the absence of table evidence.
