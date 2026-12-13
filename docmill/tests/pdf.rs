@@ -264,3 +264,26 @@ fn adjacent_registers_preserve_centered_columns_and_pages() {
         );
     }
 }
+
+#[test]
+fn tables_with_same_width_and_intervening_text() {
+    let bytes = pdf(&[
+        "10 400 200 40 re 110 400 m 110 440 l 10 420 m 210 420 l S 10 320 200 40 re 110 320 m 110 360 l 10 340 m 210 340 l S BT /F 10 Tf 20 425 Td (A) Tj 100 0 Td (B) Tj -100 -20 Td (First) Tj 100 0 Td (-8) Tj -100 -22 Td (Between) Tj 0 -38 Td (C) Tj 100 0 Td (D) Tj -100 -20 Td (Second) Tj 100 0 Td (+2) Tj ET",
+    ]);
+    let doc = parse("pdf", &bytes).unwrap();
+    let m = doc.to_markdown();
+    assert!(
+        m.find("First").unwrap() < m.find("Between").unwrap()
+            && m.find("Between").unwrap() < m.find("Second").unwrap(),
+        "{m}"
+    );
+    assert_eq!(
+        doc.pages[0]
+            .blocks
+            .iter()
+            .filter(|b| matches!(b, Block::Table(_)))
+            .count(),
+        2,
+        "{m}"
+    );
+}

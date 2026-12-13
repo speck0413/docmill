@@ -238,7 +238,23 @@ pub(super) fn assemble(d: &mut Document, c: &mut Canvas, pdf: &RenderPdf, base: 
         }
     }
     let mut clusters = post::process(page, &visible);
-    clusters.retain(|p| !matches!(p.label, Form | KeyValue));
+    // The reduced detector sometimes classifies a short numbered
+    // caption as ordinary prose, especially on sparse vector pages.
+    for item in &mut clusters {
+        if matches!(item.label, Text | Section)
+            && item.cells.first().is_some_and(|&i| {
+                let title = page.cells[i].text.trim_start();
+                ["Figure ", "Fig. ", "Table "].iter().any(|prefix| {
+                    title
+                        .strip_prefix(prefix)
+                        .is_some_and(|s| s.starts_with(char::is_numeric))
+                })
+            })
+            && item.cells.len() <= 3
+        {
+            item.label = Caption;
+        }
+    }
     // Sparse text alone is weak evidence for semantic grouping. Keep the
     // original running-margin, aligned-column and code heuristics there.
     if page.cells.len() < 10
@@ -257,7 +273,7 @@ pub(super) fn assemble(d: &mut Document, c: &mut Canvas, pdf: &RenderPdf, base: 
     let mut image = None;
     let mut items = vec![];
     for (i, r) in clusters.iter().enumerate() {
-        if skip[i] || matches!(r.label, Header | Footer) {
+        if skip[i] {
             continue;
         }
         let mut blocks = vec![];
@@ -317,6 +333,19 @@ pub(super) fn assemble(d: &mut Document, c: &mut Canvas, pdf: &RenderPdf, base: 
                 })
             }
         }
+        if matches!(r.label, Picture | Table) {
+            for (offset, note) in clusters[i + 1..]
+                .iter()
+                .take_while(|n| n.label == Footnote)
+                .enumerate()
+            {
+                let body = text(page, note);
+                if !body.is_empty() {
+                    blocks.push(Block::Text(body));
+                }
+                skip[i + 1 + offset] = true;
+            }
+        }
         items.extend(blocks);
     }
     for (rect, b) in c.pics.drain(..) {
@@ -329,4 +358,38 @@ pub(super) fn assemble(d: &mut Document, c: &mut Canvas, pdf: &RenderPdf, base: 
     }
     c.page.blocks = items;
     true
+}
+
+#[test]
+fn tokens_belong_to_one_span_before_expansion() {
+    let cell = |x: f32, y: f32, s: &str| Cell {
+        text: s.to_owned(),
+        bbox: [x, y, x + 8., y + 8.],
+        font: String::new(),
+        size: 8.,
+        hyperlink: None,
+    };
+    let mut page = Page {
+        cells: vec![
+            cell(2., 1., "Signal"),
+            cell(2., 15., "-"),
+            cell(10., 15., "3"),
+            cell(23., 15., "V"),
+        ],
+        ..Page::default()
+    };
+    let prediction = || tableformer::Cells {
+        ids: vec![vec![0, 0], vec![1, 2]],
+        boxes: vec![
+            [0., 0., 40., 10.],
+            [0., 13., 20., 25.],
+            [20., 13., 40., 25.],
+        ],
+    };
+    let rect = [0., 0., 40., 100.];
+    let grid = match_cells(&page, rect, prediction()).unwrap();
+    assert_eq!(grid[0], ["Signal", "Signal"]);
+    assert_eq!(grid[1], ["-3", "V"]);
+    page.cells.push(cell(20., 80., "orphan"));
+    assert!(match_cells(&page, rect, prediction()).is_none());
 }
