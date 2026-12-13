@@ -9,10 +9,11 @@ The optional full build adds neural layout and table recognition. See [the desig
 
 Build from the locked offline cache with `cargo build --release --offline --locked`.
 Replace `docling FILE` with `docmill convert FILE`. The CLI accepts one local
-source and one output format per invocation.
+source and one output format per invocation. Use `docmill convert --help`
+to list the options and `docmill --version` to check the release.
 
 ```sh
-target/release/docmill convert input.pdf --to md --image-export-mode placeholder -o converted
+target/release/docmill convert input.pdf --to md --index --image-export-mode placeholder -o converted
 target/release/docmill convert input.pdf --to json --image-export-mode referenced -o converted
 target/release/docmill convert input.pdf --to text -o converted
 ```
@@ -36,7 +37,8 @@ alignment padding without rewriting values. Add `--page-markers` for
 are Markdown-only and off by default. The equivalent graph API is
 `export_markdown(mode, MarkdownOptions { compact_tables: true, page_markers: true })`.
 
-The digest covers decoded pixels. An absolute output directory gives absolute
+Image filename digests cover decoded pixels. The index digest covers all
+input bytes. An absolute output directory gives absolute
 image paths. Use a relative directory for portable references. Text ignores
 image mode. Use a fresh directory per attachment, as existing output files can
 be replaced. Keep the original for citations.
@@ -238,7 +240,8 @@ The Windows executable uses the operating system's own DLLs.
 Tests use generated examples and look for a sibling `../REFERENCE` directory.
 If available, they check the version lock, compare both Markdown modes for
 non-PDF inputs and reserialize upstream graphs independently of extraction.
-The audit tests check 25 specific PDF pages. All-corpus index tests verify
+The audit tests cover the 25 reviewed pages plus additional plots,
+pinouts, register grids and equations. All-corpus index tests verify
 each range in 12 export modes. Mutation tests run in isolated processes
 with a time limit. The extra determinism check runs each source twice and compares both
 Markdown modes and all emitted PNGs. Run it with

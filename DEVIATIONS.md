@@ -102,15 +102,38 @@ RP2040 page 435 (restart annotations and bus labels). ADS1115 pages 1
 and 12 also contain Type 3 bitmap glyphs for ΔΣ. An unmapped mask can
 be matched against a Unicode-mapped outline in the same PDF. The
 normalized overlap must reach 0.8 and exceed the next distinct character
-by more than 0.10. Uncertain symbols can still be absent.
+by more than 0.10. Visually equivalent unit glyphs share a candidate.
+The mask orientation follows the text transform, including reflections.
+Uncertain symbols can still be absent.
+
+## Panels, pinouts and register fields
+
+Separately captioned plots in a shared frame have separate image crops
+and label sequences. Each plot keeps its axes, including rotated names
+and tick values. ADS1115 page 7 is one example. A note between a plot
+and its caption can remain a footnote of the figure.
+
+When pin numbers form a consecutive sequence and every number has a
+distinct aligned name, the number and name are adjacent in reading
+order. This includes the rotated names on the top and bottom of the
+60-pin and 80-pin packages on RP2350 pages 16 and 17. Both the number
+and the name retain their own boxes.
+
+Register drawings with a numbered bit grid can carry more information
+as tables. On ADS1115 pages 24, 25 and 27 the field boundaries determine
+which bits share a field name and access value. The table keeps the
+original figure caption. Dimension drawings without a data grid remain
+pictures, including the keyed drawings on TPS22916 pages 22 and 24.
 
 ## Numeric signs, formulae and continued tables
 
 Native extraction preserves U+2212 minus and the en and em dashes used
 by some publishers. Raised exponents use a caret when supported by glyph
 position or ink bounds. Native stacked fractions with a matching fraction
-bar use a slash. RP2350 pages 22 and 823 exercise both cases. This is a
-plain-text rendering of the printed expression, with no symbolic evaluation.
+bar use a slash. RP2350 pages 22 and 823 exercise both cases. The same
+approach keeps the plotted scale on ADS1115 page 23 and the displayed
+thermal equation on TPS22916 page 20 in text. Expressions have a
+plain-text rendering with no symbolic evaluation.
 
 On RP2350 pages 19 and 542 the preceding page supplies the column
 headings. Matching table edges and consecutive row identifiers let docmill

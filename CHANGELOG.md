@@ -15,6 +15,8 @@
   `--strict-docling` suppresses these additions.
 - A development-only Python check exercises DoclingDocument loading, picture
   child references and Markdown export with `docling_core`.
+- `docmill --version` identifies the build. `docmill convert --help`
+  lists available export options.
 
 ### Fixed
 
@@ -22,6 +24,8 @@
   text in formulas, timing diagrams and engineering drawings.
 - Reassemble captions across font changes. Keep drawing legends in order
   and separate them from ruled tables.
+- Separate adjacent plots, join rotated axis titles, pair pin numbers with
+  names and preserve bit assignments in register tables.
 - Preserve trailing table rows, align subcolumns and recover headers on
   continued tables with matching columns and consecutive row numbers.
 - Bound sparse table expansion and handle malformed attachments at the
