@@ -427,15 +427,15 @@ fn flow(rows: Vec<Vec<Part>>, base: f32, out: &mut Vec<Block>, bounds: &mut Vec<
 // Where two section headings start on a common baseline, a figure or
 // table in one column must not interrupt the other column. Establish the
 // column boundaries before compacting text runs onto lines.
-fn columns(page: &mut Page, parts: Vec<Part>, placed: Vec<Placed>, rules: &[[f32; 4]], base: f32) {
+fn paired_headings(page: &Page, parts: &[Part], base: f32) -> Option<f32> {
     let w = page.width;
-    let mid = w / 2.;
+    let mid = w * 0.5;
     let titles = parts
         .iter()
         .filter(|p| p.bold && p.size > base * 1.05 && p.t.len() >= 5 && p.y < page.height * 0.4)
         .take(32)
         .collect::<Vec<_>>();
-    let start = titles
+    titles
         .iter()
         .filter(|p| {
             p.x < w * 0.25
@@ -443,12 +443,17 @@ fn columns(page: &mut Page, parts: Vec<Part>, placed: Vec<Placed>, rules: &[[f32
                 && titles.iter().any(|q| {
                     q.x > mid
                         && q.x < w * 0.6
-                        && (p.y - q.y).abs() < 1.
+                        && (p.y - q.y).abs() < p.size * 0.4
                         && (p.size - q.size).abs() < 1.
                 })
         })
         .map(|p| p.top - 1.)
-        .min_by(f32::total_cmp);
+        .min_by(f32::total_cmp)
+}
+fn columns(page: &mut Page, parts: Vec<Part>, placed: Vec<Placed>, rules: &[[f32; 4]], base: f32) {
+    let w = page.width;
+    let mid = w / 2.;
+    let start = paired_headings(page, &parts, base);
     if let Some(start) = start {
         let end = parts
             .iter()
@@ -624,16 +629,31 @@ pub(super) fn assemble(
         for canvas in batch {
             options.check_cancelled()?;
             let mut c = std::mem::take(canvas);
+            // Repeated margins identify normal running matter. On an
+            // isolated page a link below a long footer rule is enough.
+            // Do not suppress links in ordinary paragraphs or table cells.
+            let divider = c
+                .rules
+                .iter()
+                .filter(|&&[l, t, r, b]| {
+                    b - t < 1. && r - l > c.page.width * 0.6 && t > c.page.height * 0.89
+                })
+                .map(|r| r[1])
+                .min_by(f32::total_cmp)
+                .unwrap_or(f32::INFINITY);
+            let running = |cell: &Cell, height: f32| {
+                running(cell, height)
+                    || cell.hyperlink.is_some()
+                        && cell.bbox[1] > divider
+                        && cell.bbox[1] > height * 0.92
+                        && cell.size <= base * 1.1
+            };
             let panels = figures::panels::find(&c);
             #[cfg(feature = "full")]
             if let Some(pdf) = pdf
                 && panels.is_none()
-                && learned::assemble(d, &mut c, pdf, base)
+                && learned::assemble(d, &mut c, pdf, base, running)
             {
-                // The detector may absorb a running header into the edge
-                // of a logo. Record that text as furniture so it is not
-                // duplicated in the picture's native labels.
-                learned::running_text(&mut c.page, running);
                 finish_page(d, c.page, &c.rules);
                 options.completed(d.pages.len(), count)?;
                 continue;

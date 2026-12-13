@@ -15,38 +15,6 @@ fn text(page: &Page, reg: &Cluster) -> String {
     }
     s
 }
-pub(super) fn running_text(page: &mut Page, running: impl Fn(&Cell, f32) -> bool) {
-    for c in &page.cells {
-        if !running(c, page.height) || c.text.trim().is_empty() {
-            continue;
-        }
-        let header = c.bbox[1] < page.height / 2.;
-        let mut in_logo = false;
-        for (block, &r) in page.blocks.iter_mut().zip(&page.bounds) {
-            if !figures::inside(r, c.bbox) {
-                continue;
-            }
-            match block {
-                Block::Picture(_) => in_logo = true,
-                Block::Text(t) | Block::Heading(_, t) if t.trim() == c.text.trim() => {
-                    *block = Block::Furniture(header, c.text.clone());
-                    in_logo = false;
-                    break;
-                }
-                Block::Furniture(..) => {
-                    in_logo = false;
-                    break;
-                }
-                _ => {}
-            }
-        }
-        if in_logo {
-            page.blocks.push(Block::Furniture(header, c.text.clone()));
-            page.bounds.push(c.bbox);
-        }
-    }
-}
-
 // Standalone addenda can start with a large title above a publication
 // date, beside a logo. Keep that group ahead of the body columns.
 fn page_title(clusters: &mut Vec<Cluster>, page: &Page, base: f32) -> Option<Cluster> {
@@ -331,11 +299,40 @@ fn numbered_caption(title: &str) -> bool {
     })
 }
 
-pub(super) fn assemble(d: &mut Document, c: &mut Canvas, pdf: &RenderPdf, base: f32) -> bool {
+pub(super) fn assemble(
+    d: &mut Document,
+    c: &mut Canvas,
+    pdf: &RenderPdf,
+    base: f32,
+    running: impl Fn(&Cell, f32) -> bool,
+) -> bool {
     if c.detected.is_empty() || contents::detected(&c.page) {
         return false;
     }
     let page = &c.page;
+    // Aligned section starts and a genuine gutter are stronger evidence
+    // than a region treating side-by-side bullet lists as one table.
+    if page.cells.len() >= 16 {
+        let titles = page
+            .cells
+            .iter()
+            .filter(|p| p.size > base * 1.05)
+            .map(Part::from)
+            .collect::<Vec<_>>();
+        if let Some(y) = paired_headings(page, &titles, base) {
+            let mid = page.width * 0.5;
+            let band = page
+                .cells
+                .iter()
+                .filter(|p| p.bbox[1] >= y && p.bbox[1] < y + page.height * 0.2);
+            if band.clone().filter(|p| p.bbox[2] < mid).take(5).count() == 5
+                && band.clone().filter(|p| p.bbox[0] > mid).take(5).count() == 5
+                && !band.clone().any(|p| p.bbox[0] < mid && p.bbox[2] > mid)
+            {
+                return false;
+            }
+        }
+    }
     // Native caption boundaries are more specific than a detector
     // region enclosing two figures or swallowing an intervening note.
     let caps = page
@@ -505,10 +502,38 @@ pub(super) fn assemble(d: &mut Document, c: &mut Canvas, pdf: &RenderPdf, base: 
         return false;
     }
     let title = page_title(&mut clusters, page, base);
+    // Remove running cells even when the model attaches a link to a
+    // different text region. Furniture retains its original page box
+    // and also excludes overlaid running text from diagram labels.
+    let mut margins = Vec::new();
+    for (i, cell) in page
+        .cells
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| running(v, page.height) && !v.text.trim().is_empty())
+    {
+        if !clusters
+            .iter()
+            .any(|r| matches!(r.label, Header | Footer) && r.cells.contains(&i))
+        {
+            margins.push((
+                Block::Furniture(cell.bbox[1] < page.height / 2., cell.text.clone()),
+                cell.bbox,
+            ));
+        }
+    }
+    clusters.retain_mut(|r| {
+        if matches!(r.label, Header | Footer | Picture | Table | Index) || r.cells.is_empty() {
+            return true;
+        }
+        r.cells.retain(|&i| !running(&page.cells[i], page.height));
+        !r.cells.is_empty()
+    });
     let furniture = clusters
         .iter()
         .filter(|r| matches!(r.label, Header | Footer))
         .map(|r| (Block::Furniture(r.label == Header, text(page, r)), r.rect))
+        .chain(margins)
         .collect::<Vec<_>>();
     arrange(&mut clusters, page, &c.rules);
     if let Some(title) = title {
