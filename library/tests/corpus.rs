@@ -136,7 +136,104 @@ const QUESTIONS: &[Question] = &[
     ("VREG_VIN 4.7uF", RP3, 402, Text, &["4.7μF", "VREG_VIN"]),
 ];
 
-fn quality(lib: &Library) {
+// Fixed after choosing BM25 parameters on the original 25. Includes more
+// packaging rows, split value/unit columns and identifiers shared by books.
+const ADDITIONAL: &[Question] = &[
+    ("tBUF 160 ns", ADS, 6, Table, &["tBUF", "600", "160", "ns"]),
+    ("1001011b I2C address", ADS, 20, Table, &["SCL", "1001011b"]),
+    ("ADS1115 ADDR 10kohm", ADS, 32, Figure, &["ADDR", "10 kΩ"]),
+    (
+        "ADS1115IDGSR DGS packaging",
+        ADS,
+        42,
+        Table,
+        &["ADS1115IDGSR", "2500", "BOGI"],
+    ),
+    (
+        "CR1 CR0 conversion modes",
+        TMP,
+        5,
+        Table,
+        &["CR1", "CR0", "0.25"],
+    ),
+    (
+        "serial bus inactive 4.8 uA",
+        TMP,
+        5,
+        Table,
+        &["IQ", "4.8", "7.5"],
+    ),
+    (
+        "t(SUDAT) setup time",
+        TMP,
+        6,
+        Table,
+        &["t(SUDAT)", "100", "25"],
+    ),
+    ("127.9375 temperature", TMP, 9, Table, &["127.9375", "7FF"]),
+    ("6500us tON", TPS, 1, Text, &["6500 µs", "0.3"]),
+    ("VOUT A1 switch output", TPS, 3, Table, &["A1", "VOUT"]),
+    ("VRCB 25 mV", TPS, 5, Table, &["VRCB", "25", "mV"]),
+    (
+        "TPS22916BYFPR YFP reel",
+        TPS,
+        22,
+        Table,
+        &["TPS22916BYFPR", "180.0", "8.4"],
+    ),
+    (
+        "XIP_CTRL_BASE",
+        RP2,
+        25,
+        Table,
+        &["XIP_CTRL_BASE", "0x14000000"],
+    ),
+    (
+        "INTERP1_POP_LANE1",
+        RP2,
+        43,
+        Table,
+        &["0x0d8", "INTERP1_POP_LANE1"],
+    ),
+    (
+        "FC0_REF_KHZ reference clock",
+        RP2,
+        191,
+        Table,
+        &["0x080", "FC0_REF_KHZ"],
+    ),
+    (
+        "CLKDIV_RESTART initial phase",
+        RP2,
+        357,
+        Table,
+        &["11:8", "CLKDIV_RESTART"],
+    ),
+    (
+        "ARCHSEL_STATUS sampled",
+        RP3,
+        311,
+        Text,
+        &["ARCHSEL_STATUS", "sampled"],
+    ),
+    (
+        "CLK_REF_SELECTED RP2350",
+        RP3,
+        483,
+        Table,
+        &["0x038", "CLK_REF_SELECTED"],
+    ),
+    ("DREQ_HSTX", RP3, 1017, Table, &["52", "DREQ_HSTX"]),
+    (
+        "TRNG_SW_RESET RNG",
+        RP3,
+        1127,
+        Table,
+        &["0x140", "TRNG_SW_RESET"],
+    ),
+];
+
+fn quality(lib: &Library, questions: &[Question]) -> usize {
     let opts = SearchOptions {
         limit: 5,
         ..Default::default()
@@ -144,7 +241,7 @@ fn quality(lib: &Library) {
     let mut found = 0;
     let mut first = 0;
     let mut pages = 0;
-    for &(query, name, page, kind, answers) in QUESTIONS {
+    for &(query, name, page, kind, answers) in questions {
         let hits = lib.search(query, &opts).unwrap();
         assert!(hits.len() <= 5);
         assert!(hits.windows(2).all(|w| w[0].score >= w[1].score));
@@ -173,9 +270,9 @@ fn quality(lib: &Library) {
     }
     eprintln!(
         "{} queries, correct page@5 {pages}, answer@5 {found}, answer@1 {first}",
-        QUESTIONS.len()
+        questions.len()
     );
-    assert!(found * 10 >= QUESTIONS.len() * 9, "answer recall below 90%");
+    found
 }
 
 fn peak_rss() -> String {
@@ -300,5 +397,10 @@ fn corpus() {
                 .success()
         );
     }
-    quality(&lib);
+    let main = quality(&lib, QUESTIONS);
+    let extra = quality(&lib, ADDITIONAL);
+    assert!(
+        (main + extra) * 10 >= (QUESTIONS.len() + ADDITIONAL.len()) * 9,
+        "answer recall below 90%"
+    );
 }
