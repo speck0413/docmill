@@ -343,3 +343,215 @@ pub(super) fn composite(p: &mut Plate, r: &mut Rng) {
         ..Figure::default()
     });
 }
+
+// A mechanical drawing fills the landscape sheet. Its only image object
+// is a small logo in the bottom right title block.
+pub(super) fn landscape(p: &mut Plate, r: &mut Rng) {
+    p.blank(true);
+    p.rect(20., 19., 752., 574.);
+    p.rect(33., 30., 726., 552.);
+    p.rect(435., 501., 324., 81.);
+    p.line(435., 541., 759., 541.);
+    p.line(563., 501., 563., 582.);
+    p.raw("q 83 0 0 27 450 508 cm /Tile Do Q");
+    p.text("B", 14., 585., 529., "Dimensioned outline");
+    p.label(450., 564., "All units mm");
+    let mut labels = strings(&["Dimensioned outline", "All units mm"]);
+    for (i, y) in [120., 335.].into_iter().enumerate() {
+        let l = r.range(102., 135.);
+        let u = l + r.range(280., 350.);
+        let ht = 95. + 41. * (1 - i) as f32;
+        p.rect(l, y, u - l, ht);
+        for side in [l, u - 30.] {
+            for k in 0..8 {
+                let t = y + (k as f32 + 0.2) * ht / 8.;
+                p.rect(side, t, 30., ht / 13.);
+                p.line(side + 4., t + 1., side + 24., t + ht / 13.);
+            }
+        }
+        p.line(l, y - 54., l, y);
+        p.line(u, y - 54., u, y);
+        arrow(p, l, y - 39., u, true);
+        let span = format!("{}.{} ± 0.1", 45 + r.int(34), r.int(9));
+        p.label(l + 100., y - 46., &span);
+        labels.push(span);
+        p.rect(588., y, 122., ht);
+        for k in 0..6 {
+            p.rect(591. + (k as f32) * 19., y + 12., 16., ht - 26.);
+        }
+    }
+    p.figure(Figure {
+        rect: [20., 19., 772., 593.],
+        labels,
+        ..Default::default()
+    });
+    p.case.no_tables = true;
+}
+
+pub(super) fn outlines(p: &mut Plate, r: &mut Rng) {
+    p.blank(false);
+    p.word(&format!("Page {} has no text layer", p.case.page));
+    // No glyphs or pixels at all, only line art, circles and hatch marks.
+    // Two views need to survive regardless of whether grouped or split.
+    for x in [61., 332.] {
+        let y = r.range(120., 157.);
+        p.rect(x, y, 202., 173.);
+        for i in 0..9 {
+            for j in 0..7 {
+                let a = x + 20. + i as f32 * 20.;
+                let b = y + 23. + j as f32 * 21.;
+                p.raw(&format!(
+                    "q 1 0 0 1 {a} {b} cm 5 0 m 5 -6 -5 -6 -5 0 c -5 6 5 6 5 0 c h S Q"
+                ));
+                for k in 0..3 {
+                    p.line(a - 2. + k as f32, b - 3., a + k as f32, b + 3.);
+                }
+            }
+        }
+        p.figure(Figure {
+            rect: [x, y, x + 202., y + 173.],
+            panel: true,
+            ..Default::default()
+        })
+    }
+    p.case.no_text_layer = true;
+    p.case.no_tables = true;
+}
+
+// Adjacent or slightly overlapping source rasters form one photo. Keep
+// the neighbouring product illustration and shallow waveform independent.
+pub(super) fn fragments(p: &mut Plate, r: &mut Rng) {
+    let x = r.range(247., 309.);
+    p.raw(&format!("q 58 0 0 35 {x} 71 cm /Tile Do Q"));
+    p.figure(Figure {
+        rect: [x, 71., x + 58., 106.],
+        ..Default::default()
+    });
+    p.text("B", 13., 83., 155., "Package photograph");
+    let y = r.range(198., 234.);
+    let cut = r.range(250., 350.);
+    let offset = r.range(-0.75, 0.2);
+    for (l, u) in [(99., cut), (cut + offset, 477.)] {
+        p.raw(&format!("q {} 0 0 161 {l} {y} cm /Tile Do Q", u - l));
+    }
+    p.figure(Figure {
+        rect: [99., y, 477., y + 161.],
+        ..Default::default()
+    });
+    p.text("H", 10., 63., 451., "The lower trace shows the idle state.");
+    p.text("B", 10., 65., 487., "Figure 3.");
+    p.text("H", 10., 65., 502., "Clock at the output");
+    for i in 0..2 {
+        let t = 523. + i as f32 * 17.;
+        for k in 0..10 {
+            let a = 65. + 21. * k as f32;
+            p.line(a, t, a + 9., t);
+            p.line(a + 9., t, a + 9., t + 12.);
+            p.line(a + 9., t + 12., a + 21., t + 12.);
+            p.line(a + 21., t + 12., a + 21., t);
+        }
+    }
+    p.figure(Figure {
+        rect: [65., 523., 275., 552.],
+        ..Default::default()
+    });
+    p.text("H", 10., 62., 603., "Select a drive strength.");
+    p.case.must = strings(&["idle state", "drive strength"]);
+}
+
+pub(super) fn mixed(p: &mut Plate, r: &mut Rng) {
+    p.raw("q 70 0 0 22 470 44 cm /Tile Do Q");
+    p.text("B", 11., 194., 95., "Table 1. Change flags");
+    p.text("B", 7., 301., 98., "SET");
+    let mut grid = vec![strings(&["Bit", "Effect"])];
+    for i in 0..3 {
+        p.line(55., 100. + i as f32 * 17., 553., 100. + i as f32 * 17.);
+        if i == 2 {
+            break;
+        }
+        if i == 1 {
+            grid.push(vec![r.int(8).to_string(), "Synchronise".into()]);
+        }
+        for (x, t) in [64., 173.].into_iter().zip(&grid[i]) {
+            p.text(
+                if i == 0 { "B" } else { "H" },
+                10.,
+                x,
+                112. + i as f32 * 17.,
+                t,
+            )
+        }
+    }
+    for x in [55., 163., 553.] {
+        p.line(x, 100., x, 134.)
+    }
+    p.case.tables.push(Table::grid(&grid));
+    p.text("B", 12., 55., 156., "3 Interface");
+    p.text("B", 10., 286., 179., "Note");
+    p.text(
+        "H",
+        10.,
+        81.,
+        205.,
+        "Check the values in the previous section before applying a signal.",
+    );
+    p.text("B", 11., 55., 267., "3.1 Design");
+    p.text("H", 10., 55., 287., "An example circuit is shown below.");
+    p.rect(169., 346., 228., 139.);
+    for i in 0..5 {
+        let y = 360. + i as f32 * 24.;
+        arrow(p, 93., y, 169., false);
+        arrow(p, 397., y, 473., false);
+    }
+    p.label(260., 416., "Logic");
+    p.figure(Figure {
+        rect: [93., 346., 473., 485.],
+        labels: vec!["Logic".into()],
+        ..Default::default()
+    });
+    p.text("B", 11., 244., 517., "Figure 1. Test circuit");
+    p.text("B", 11., 55., 571., "3.1.1 Output");
+    p.text("H", 10., 55., 593., "Allow at least one cycle per sample.");
+    p.case.order = strings(&[
+        "Bit",
+        "3 Interface",
+        "Note",
+        "Check the values",
+        "3.1 Design",
+        "Test circuit",
+        "Logic",
+        "3.1.1 Output",
+        "one cycle",
+    ]);
+}
+
+pub(super) fn listing(p: &mut Plate, r: &mut Rng) {
+    p.text("B", 14., 59., 105., "Numerical examples");
+    for i in 0..2 {
+        let y = 173. + i as f32 * 240.;
+        p.rect(56., y, 480., 43.);
+        p.line(56., y + 14., 536., y + 14.);
+        p.raw(&format!(
+            "q 0.93 g 56 {y} 480 14 re f 56 {} 480 80 re f Q",
+            y + 56.
+        ));
+        p.text("B", 8., 68., y + 11., "Note");
+        p.text(
+            "H",
+            9.,
+            68.,
+            y + 30.,
+            "Read the status flags after the operation completes.",
+        );
+        p.rect(56., y + 56., 480., 80.);
+        p.line(56., y + 70., 536., y + 70.);
+        p.text("M", 8., 75., y + 66., "Code");
+        for k in 0..5 {
+            let instruction = format!("ADD.f r{}, r{}, r{}", k, i, r.int(9));
+            p.text("M", 8., 61., y + 82. + 11.5 * k as f32, &instruction);
+            p.case.must.push(instruction);
+        }
+    }
+    p.case.no_tables = true;
+    p.case.no_figures = true;
+}

@@ -127,10 +127,11 @@ pub(super) fn write(pages: &[Plate], variant: u64) -> Vec<u8> {
     let res = d.add_object(dictionary! {"Font"=>fonts,"XObject"=>dictionary!{"Tile"=>tile}});
     let mut kids = Vec::new();
     for page in pages {
+        let (w, h) = if page.landscape { (H, W) } else { (W, H) };
         let (width, height, rotate, ctm) = if page.turn {
-            (H, W, 90, "0 1 1 0 0 0")
+            (h, w, 90, "0 1 1 0 0 0".to_string())
         } else {
-            (W, H, 0, "1 0 0 -1 0 792")
+            (w, h, 0, format!("1 0 0 -1 0 {h}"))
         };
         let code = format!(
             "q {ctm} cm 1 0 0 1 {} {} cm 0.6 w\n{}Q\n",
@@ -144,7 +145,7 @@ pub(super) fn write(pages: &[Plate], variant: u64) -> Vec<u8> {
             let pos = if page.turn {
                 [t, l, b, r]
             } else {
-                [l, H - b, r, H - t]
+                [l, h - b, r, h - t]
             };
             let id=d.add_object(dictionary!{"Type"=>"Annot","Subtype"=>"Link","Rect"=>pos.into_iter().map(Object::from).collect::<Vec<_>>(),"A"=>dictionary!{"S"=>"URI","URI"=>Object::string_literal("https://example.org/help")}});
             links.push(id.into());
@@ -174,6 +175,7 @@ pub(super) struct Plate {
     dx: f32,
     dy: f32,
     turn: bool,
+    landscape: bool,
     ops: String,
     links: Vec<[f32; 4]>,
     vocab: String,
@@ -196,6 +198,7 @@ impl Plate {
             dx,
             dy,
             turn: r.int(5) == 0,
+            landscape: false,
             size: r.range(8., 11.),
             font,
             ops: String::new(),
@@ -212,6 +215,12 @@ impl Plate {
             p.raw(&format!("0.7 G {x} {y} m {} {} l S 0 G", x + 1.5, y + 0.7));
         }
         p
+    }
+    pub fn blank(&mut self, landscape: bool) {
+        self.landscape = landscape;
+        self.ops.clear();
+        self.case.forbid.clear();
+        self.vocab.clear();
     }
     pub fn raw(&mut self, s: &str) {
         self.ops.push_str(s);
