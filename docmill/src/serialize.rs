@@ -113,13 +113,68 @@ pub struct MarkdownOptions {
     pub compact_tables: bool,
     pub page_markers: bool,
 }
+// A nonempty fragment owns its leading separator. Emit it only when a
+// descendant actually writes text. Inline groups and table cells are
+// rendered off to the side, then recorded once at their final position.
+#[derive(Default)]
+struct Render {
+    text: String,
+    index: Option<AgentIndex>,
+    newlines: usize,
+    anchors: bool,
+    last_page: usize,
+}
+
+impl Render {
+    fn append(&mut self, sep: &str, value: &str) -> LineRange {
+        self.text.push_str(sep);
+        self.text.push_str(value);
+        let mut range = LineRange {
+            first_line: 0,
+            last_line: 0,
+        };
+        if self.index.is_some() {
+            self.newlines += sep.matches('\n').count();
+            range.first_line = self.newlines + 1;
+            self.newlines += value.matches('\n').count();
+            range.last_line = self.newlines + usize::from(!value.ends_with('\n'));
+        }
+        range
+    }
+    fn emit(&mut self, mut sep: &str, value: &str, page: usize) -> (usize, LineRange) {
+        if self.anchors && page > 0 && self.last_page != page {
+            let range = self.append(sep, &format!("<!-- page: {page} -->"));
+            if let Some(idx) = &mut self.index {
+                idx.include(page, range)
+            }
+            sep = "\n\n";
+        }
+        if page > 0 {
+            self.last_page = page;
+        }
+        let page = self.last_page.max(1);
+        let range = self.append(sep, value);
+        if let Some(idx) = &mut self.index {
+            idx.include(page, range)
+        }
+        (page, range)
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+struct Scope {
+    depth: usize,
+    level: usize,
+    inline: bool,
+    page: usize,
+}
 struct Writer<'a> {
     compact: bool,
     doc: &'a V,
     mode: ImageMode,
     plain: bool,
-    anchors: bool,
-    page: usize,
+    office: bool,
+    part_number: usize,
     seen: HashSet<&'a str>,
 }
 impl<'a> Writer<'a> {
@@ -177,7 +232,7 @@ impl<'a> Writer<'a> {
             .unwrap_or(0);
         for c in array(&data["table_cells"]) {
             let text = if let Some(group) = self.resolve(&c["ref"]) {
-                self.node(group, depth + 1, false, 0)
+                self.detached(group, depth + 1, false, 0)
             } else {
                 string(&c["text"]).into()
             };
@@ -240,24 +295,139 @@ impl<'a> Writer<'a> {
             .collect::<Vec<_>>()
             .join("\n")
     }
-    fn node(&mut self, n: &'a V, depth: usize, inline: bool, level: usize) -> String {
+    fn detached(&mut self, n: &'a V, depth: usize, inline: bool, level: usize) -> String {
+        let mut render = Render::default();
+        self.node(
+            n,
+            Scope {
+                depth,
+                level,
+                inline,
+                page: 0,
+            },
+            "",
+            &mut render,
+        );
+        render.text
+    }
+    fn record(&self, idx: &mut AgentIndex, n: &V, value: &str, page: usize, range: LineRange) {
+        let LineRange {
+            first_line,
+            last_line,
+        } = range;
+        let caption = || {
+            let parts: Vec<_> = array(&n["captions"])
+                .iter()
+                .filter_map(|r| self.resolve(r))
+                .filter_map(|v| v["text"].as_str())
+                .filter(|s| !s.is_empty())
+                .collect();
+            (!parts.is_empty()).then(|| parts.join(" "))
+        };
+        let id = || string(&n["self_ref"]).to_string();
+        match string(&n["label"]) {
+            "section_header" | "title" => {
+                if let Some((prefix, text)) = value.split_once(' ') {
+                    idx.headings.push(IndexHeading {
+                        level: prefix.len(),
+                        text: text.into(),
+                        line: first_line,
+                        page,
+                    });
+                }
+            }
+            "table" | "document_index" => {
+                let mut pages = vec![page];
+                for prov in array(&n["prov"]) {
+                    let p = index(&prov["page_no"]);
+                    if p > 0 && !pages.contains(&p) {
+                        idx.include(p, range);
+                        pages.push(p);
+                    }
+                }
+                let header = value
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .trim_matches('|')
+                    .split('|')
+                    .map(|s| s.trim().to_owned())
+                    .collect();
+                idx.tables.push(IndexTable {
+                    id: id(),
+                    caption: caption(),
+                    pages,
+                    first_line,
+                    last_line,
+                    header,
+                    row_count: last_line.saturating_sub(first_line + 1),
+                });
+            }
+            "picture" => {
+                let labels = self
+                    .labels(n)
+                    .into_iter()
+                    .flatten()
+                    .map(String::from)
+                    .collect();
+                idx.figures.push(IndexFigure {
+                    id: id(),
+                    caption: caption(),
+                    page,
+                    first_line,
+                    last_line,
+                    labels,
+                });
+            }
+            _ => {}
+        }
+    }
+    fn node(&mut self, n: &'a V, scope: Scope, before: &str, out: &mut Render) {
+        let Scope {
+            depth,
+            level,
+            inline,
+            ..
+        } = scope;
         if depth > 256
             || n["content_layer"] == "furniture"
             || !self.seen.insert(string(&n["self_ref"]))
         {
-            return String::new();
+            return;
         }
         let label = string(&n["label"]);
-        let page = index(&n["prov"][0]["page_no"]);
-        let mut parts = vec![];
-        if self.anchors && page > 0 && page != self.page {
-            self.page = page;
-            parts.push(format!("<!-- page: {page} -->"))
+        let mut page = index(&n["prov"][0]["page_no"]);
+        if page == 0 {
+            page = scope.page;
+            // Office rich text can be in groups with no provenance at all.
+            // Each top-level slide or sheet still owns a logical page.
+            if depth == 1 && matches!(label, "chapter" | "sheet") && self.office {
+                self.part_number += 1;
+                page = self.part_number;
+            }
         }
+        let start = out.text.len();
+        let sep = |out: &Render| {
+            if out.text.len() == start {
+                before
+            } else {
+                match label {
+                    "inline" => "",
+                    "list" | "list_item" => "\n",
+                    _ => "\n\n",
+                }
+            }
+        };
+        let inner = Scope {
+            depth: depth + 1,
+            level,
+            inline: true,
+            page,
+        };
         if label != "code" {
             for cap in array(&n["captions"]) {
                 if let Some(v) = self.resolve(cap) {
-                    parts.push(self.node(v, depth + 1, true, level))
+                    self.node(v, inner, sep(out), out)
                 }
             }
         }
@@ -300,7 +470,7 @@ impl<'a> Writer<'a> {
             {
                 let group = self.resolve(&children[0]).unwrap();
                 children = &children[1..];
-                self.node(group, depth + 1, true, level)
+                self.detached(group, depth + 1, true, level)
             }
             _ if self.plain => text.to_owned(),
             _ => {
@@ -341,7 +511,12 @@ impl<'a> Writer<'a> {
             let pad = "    ".repeat(level);
             value = format!("{pad}{m} {}", value.replace('\n', &format!("\n{pad}")))
         }
-        parts.push(value);
+        if !value.is_empty() {
+            let (actual, range) = out.emit(sep(out), &value, page);
+            if let Some(idx) = &mut out.index {
+                self.record(idx, n, &value, actual, range)
+            }
+        }
         let trailing = if label == "code" {
             array(&n["captions"])
         } else {
@@ -354,35 +529,72 @@ impl<'a> Writer<'a> {
         {
             if let Some(child) = self.resolve(r) {
                 let nested = usize::from(label == "list_item" && child["label"] == "list");
-                parts.push(self.node(child, depth + 1, label == "inline", level + nested))
+                self.node(
+                    child,
+                    Scope {
+                        inline: label == "inline",
+                        level: level + nested,
+                        ..inner
+                    },
+                    sep(out),
+                    out,
+                )
             }
         }
-        parts.retain(|s| !s.is_empty());
-        parts.join(match label {
-            "inline" => "",
-            "list" | "list_item" => "\n",
-            _ => "\n\n",
-        })
     }
 }
 impl DoclingDocument {
-    fn render(&self, mode: ImageMode, plain: bool, options: MarkdownOptions) -> String {
+    fn render(
+        &self,
+        mode: ImageMode,
+        plain: bool,
+        options: MarkdownOptions,
+        source: Option<IndexSource>,
+    ) -> Render {
+        let mut out = Render {
+            anchors: options.page_markers,
+            index: source.map(|source| {
+                let pages = self.0["pages"]
+                    .as_object()
+                    .into_iter()
+                    .flat_map(|m| m.keys())
+                    .filter_map(|s| s.parse::<usize>().ok())
+                    .filter(|&n| n > 0);
+                AgentIndex::new(source, pages)
+            }),
+            ..Default::default()
+        };
+        let mime = string(&self.0["origin"]["mimetype"]);
         Writer {
             doc: &self.0,
             mode,
             plain,
-            anchors: options.page_markers,
             compact: options.compact_tables,
-            page: 0,
             seen: HashSet::new(),
+            office: mime.contains("presentationml") || mime.contains("spreadsheetml"),
+            part_number: 0,
         }
-        .node(&self.0["body"], 0, false, 0)
+        .node(&self.0["body"], Scope::default(), "", &mut out);
+        if let Some(index) = &mut out.index {
+            index.finish(&out.text)
+        }
+        out
+    }
+    /// Render Markdown and collect line positions during the same traversal.
+    pub fn export_indexed(
+        &self,
+        mode: ImageMode,
+        options: MarkdownOptions,
+        source: IndexSource,
+    ) -> (String, AgentIndex) {
+        let out = self.render(mode, false, options, Some(source));
+        (out.text, out.index.expect("index source supplied"))
     }
     pub fn markdown(&self, mode: ImageMode) -> String {
         self.export_markdown(mode, MarkdownOptions::default())
     }
     pub fn export_markdown(&self, mode: ImageMode, options: MarkdownOptions) -> String {
-        self.render(mode, false, options)
+        self.render(mode, false, options, None).text
     }
     pub fn anchored(&self, mode: ImageMode) -> String {
         self.export_markdown(
@@ -394,7 +606,13 @@ impl DoclingDocument {
         )
     }
     pub fn text(&self) -> String {
-        self.render(ImageMode::Placeholder, true, MarkdownOptions::default())
+        self.render(
+            ImageMode::Placeholder,
+            true,
+            MarkdownOptions::default(),
+            None,
+        )
+        .text
     }
     pub fn json(&self) -> String {
         // The computed grid repeats merged cells. Rebuild only for JSON export.

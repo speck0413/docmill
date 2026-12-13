@@ -17,7 +17,8 @@ Direct uses
   Markdown in the library and in the evaluator.
 * fax handles Group 4 scans. image decodes raster formats and writes PNG. base64 reads inline data URLs.
 * unicode-normalization decodes styled mathematical letters and provides NFKC for the evaluator.
-* serde_json represents DoclingDocument nodes and reads reference metadata.
+* serde derives the agent index schema. serde_json represents DoclingDocument
+  nodes, writes JSON exports and reads reference metadata.
 * sha2 hashes inputs and raw image pixels.
 
 * hayro renders PDFs with vello_cpu, including vector paths, embedded

@@ -10,6 +10,11 @@ use std::{
     io::Cursor,
     path::{Path, PathBuf},
 };
+mod index;
+pub use index::{
+    AgentIndex, INDEX_VERSION, IndexCounts, IndexFigure, IndexHeading, IndexSource, IndexTable,
+    LineRange,
+};
 mod limits;
 mod office;
 mod pdf;

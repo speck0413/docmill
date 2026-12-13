@@ -427,6 +427,7 @@ dependencies = [
  "rayon",
  "roxmltree",
  "scraper",
+ "serde",
  "serde_json",
  "sha2",
  "skrifa 0.50.0",

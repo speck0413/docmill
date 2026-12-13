@@ -452,6 +452,28 @@ impl Document {
             })
             .collect()
     }
+    /// Write Markdown, its sidecar and any referenced images under `dir`.
+    /// Returns the Markdown and index paths in that order.
+    pub fn save_indexed(&self, dir: impl AsRef<Path>) -> crate::Result<(PathBuf, PathBuf)> {
+        let dir = dir.as_ref();
+        fs::create_dir_all(dir)?;
+        if self.image_mode == ImageMode::Referenced {
+            self.write_referenced_images(dir)?;
+        }
+        let root = if dir.is_absolute() {
+            dir
+        } else {
+            Path::new("")
+        };
+        let model = self.model_at(self.image_mode, root);
+        let (md, idx) =
+            model.export_indexed(self.image_mode, self.markdown_options, self.index_source());
+        let file = dir.join(format!("{}.md", self.name));
+        let sidecar = dir.join(format!("{}.index.json", self.name));
+        fs::write(&file, md)?;
+        fs::write(&sidecar, idx.json())?;
+        Ok((file, sidecar))
+    }
     pub fn write(&self, dir: impl AsRef<Path>) -> Result<PathBuf> {
         self.save(dir, Output::Markdown, ImageMode::Referenced)
     }
@@ -523,5 +545,75 @@ impl DoclingDocument {
             assets.push(asset);
         }
         Ok(assets)
+    }
+}
+
+impl DoclingDocument {
+    /// Remove docmill's native PDF label extension from a saved graph.
+    /// Existing upstream picture children and caption references are retained.
+    pub fn remove_figure_labels(&mut self) {
+        use std::collections::{HashMap, HashSet};
+        let mut owners = HashSet::new();
+        for picture in self.0["pictures"].as_array_mut().into_iter().flatten() {
+            if let Some(meta) = picture.get_mut("meta").and_then(V::as_object_mut)
+                && meta.remove("docmill__label_rows").is_some()
+            {
+                if meta.is_empty()
+                    && let Some(obj) = picture.as_object_mut()
+                {
+                    obj.remove("meta");
+                }
+                if let Some(id) = picture["self_ref"].as_str() {
+                    owners.insert(id.to_owned());
+                }
+            }
+        }
+        if owners.is_empty() {
+            return;
+        }
+        let mut removed = HashSet::new();
+        let mut moved = HashMap::new();
+        if let Some(texts) = self.0["texts"].as_array_mut() {
+            let mut next = 0;
+            texts.retain(|item| {
+                let id = item["self_ref"].as_str().unwrap_or_default();
+                if item["label"] == "text"
+                    && item["parent"]["$ref"]
+                        .as_str()
+                        .is_some_and(|p| owners.contains(p))
+                {
+                    removed.insert(id.to_owned());
+                    return false;
+                }
+                if !removed.is_empty() {
+                    moved.insert(id.to_owned(), format!("#/texts/{next}"));
+                }
+                next += 1;
+                true
+            });
+        }
+        fn update(node: &mut V, removed: &HashSet<String>, moved: &HashMap<String, String>) {
+            match node {
+                V::Array(items) => {
+                    items.retain(|v| !v["$ref"].as_str().is_some_and(|r| removed.contains(r)));
+                    for item in items {
+                        update(item, removed, moved)
+                    }
+                }
+                V::Object(obj) => {
+                    for (key, v) in obj {
+                        if matches!(key.as_str(), "$ref" | "self_ref")
+                            && let Some(to) = v.as_str().and_then(|r| moved.get(r))
+                        {
+                            *v = V::String(to.clone());
+                        } else {
+                            update(v, removed, moved)
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        update(&mut self.0, &removed, &moved);
     }
 }

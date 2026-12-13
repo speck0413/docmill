@@ -2,7 +2,7 @@ use anyhow::{Context, Result, bail};
 use docmill::{ImageMode, Output};
 use std::{env, fs, path::Path};
 mod eval;
-const HELP: &str = "usage: docmill convert <file> [--to md|json|text] [--strict-docling] [--compact-tables] [--page-markers] [--from docling-json] [--pdf-spacing native|docling] [--image-export-mode placeholder|referenced|embedded] [-o <dir>] | docmill eval <REFERENCE> [-o EVAL.md]";
+const HELP: &str = "usage: docmill convert <file> [--to md|json|text] [--index] [--strict-docling] [--compact-tables] [--page-markers] [--from docling-json] [--pdf-spacing native|docling] [--image-export-mode placeholder|referenced|embedded] [-o <dir>] | docmill eval <REFERENCE> [-o EVAL.md]";
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match &args[..] {
@@ -11,10 +11,15 @@ fn main() -> Result<()> {
             let mut format = Output::Markdown;
             let mut mode = ImageMode::Embedded;
             let mut replay = false;
+            let mut indexed = false;
             let mut settings = docmill::Options::default();
             let mut md = docmill::MarkdownOptions::default();
             let mut args = options.iter();
             while let Some(flag) = args.next() {
+                if flag == "--index" {
+                    indexed = true;
+                    continue;
+                }
                 if flag == "--strict-docling" {
                     settings.strict_docling = true;
                     continue;
@@ -57,6 +62,9 @@ fn main() -> Result<()> {
                     _ => bail!(HELP),
                 }
             }
+            if indexed && format != Output::Markdown {
+                bail!("--index requires Markdown output (--to md)")
+            }
             let source = Path::new(path);
             let stem = source
                 .file_stem()
@@ -74,13 +82,31 @@ fn main() -> Result<()> {
                 bail!("output would overwrite the input, choose another -o directory")
             }
             if replay {
-                let mut model = docmill::DoclingDocument(serde_json::from_reader(
-                    std::io::BufReader::new(fs::File::open(source)?),
-                )?);
+                let (mut model, origin) = if indexed {
+                    let bytes = fs::read(source)?;
+                    let name = source
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .context("missing filename")?;
+                    (
+                        docmill::DoclingDocument(serde_json::from_slice(&bytes)?),
+                        Some(docmill::IndexSource::new(name, &bytes)),
+                    )
+                } else {
+                    (
+                        docmill::DoclingDocument(serde_json::from_reader(
+                            std::io::BufReader::new(fs::File::open(source)?),
+                        )?),
+                        None,
+                    )
+                };
                 anyhow::ensure!(
                     model.0["schema_name"] == "DoclingDocument" && model.0["body"].is_object(),
                     "expected DoclingDocument JSON"
                 );
+                if settings.strict_docling {
+                    model.remove_figure_labels();
+                }
                 fs::create_dir_all(out)?;
                 if mode == ImageMode::Referenced && format != Output::Text {
                     fs::create_dir_all(out.join(format!("{stem}_artifacts")))?;
@@ -105,14 +131,20 @@ fn main() -> Result<()> {
                         }
                     }
                 }
-                fs::write(
-                    &target,
-                    match format {
-                        Output::Markdown => model.export_markdown(mode, md),
-                        Output::Text => model.text(),
-                        Output::Json => model.json(),
-                    },
-                )?;
+                if let Some(source) = origin {
+                    let (markdown, index) = model.export_indexed(mode, md, source);
+                    fs::write(&target, markdown)?;
+                    fs::write(out.join(format!("{stem}.index.json")), index.json())?;
+                } else {
+                    fs::write(
+                        &target,
+                        match format {
+                            Output::Markdown => model.export_markdown(mode, md),
+                            Output::Text => model.text(),
+                            Output::Json => model.json(),
+                        },
+                    )?;
+                }
                 println!("{}", target.display());
                 return Ok(());
             }
@@ -123,7 +155,12 @@ fn main() -> Result<()> {
             for w in &d.warnings {
                 eprintln!("warning: {w}")
             }
-            println!("{}", d.save_with_options(out, format, mode, md)?.display());
+            let file = if indexed {
+                d.save_indexed(out)?.0
+            } else {
+                d.save_with_options(out, format, mode, md)?
+            };
+            println!("{}", file.display());
             Ok(())
         }
         [cmd, root] if cmd == "eval" => eval::run(Path::new(root), Path::new("EVAL.md")),
