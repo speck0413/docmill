@@ -10,6 +10,10 @@
 - Full build: a drawing that fills the page is kept when the page's own
   linework frames it, and a drawing frame holding dimension tables still
   yields the drawing.
+- Default build: plot axes split a region holding several plots, trim a
+  region that spills into a neighbouring plot and add plots that were
+  missed, including plots in their own box and captures without tick
+  values.
 
 ### Added
 

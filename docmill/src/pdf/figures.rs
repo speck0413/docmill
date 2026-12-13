@@ -326,6 +326,45 @@ pub(super) fn extract(
         c.regions = regions.iter().map(|(_, r)| *r).collect();
         regions.extend(uncaptioned(c).into_iter().map(|r| (None, r)));
     }
+    // Plot axes are the strongest evidence of where a chart ends: one
+    // region can hold a whole grid of plots, spill into its neighbours or
+    // miss an uncaptioned plot.
+    let axes = plots::panels(c);
+    if !axes.is_empty() {
+        let mut split: Vec<(Option<&Cell>, Rect)> = vec![];
+        for (cap, r) in regions {
+            let held = axes
+                .iter()
+                .copied()
+                .filter(|&p| plots::share(p, r) > 0.5)
+                .collect::<Vec<_>>();
+            let spills = axes
+                .iter()
+                .any(|&p| (0.05..=0.5).contains(&plots::share(p, r)));
+            if held.is_empty() || held.len() == 1 && !spills {
+                split.push((cap, r));
+                continue;
+            }
+            // The title stays with the plot right above it, if any.
+            let owner = cap.and_then(|q| {
+                held.iter()
+                    .copied()
+                    .filter(|p| p[3] <= q.bbox[1] + 4. && p[0] < q.bbox[2] && q.bbox[0] < p[2])
+                    .max_by(|a, b| a[3].total_cmp(&b[3]))
+            });
+            for p in held {
+                if !split.iter().any(|(_, s)| *s == p) {
+                    split.push((cap.filter(|_| owner == Some(p)), p));
+                }
+            }
+        }
+        for p in axes {
+            if !split.iter().any(|(_, s)| plots::share(p, *s) > 0.2) {
+                split.push((None, p));
+            }
+        }
+        regions = split;
+    }
     c.regions.clear();
     for (cap, r) in regions {
         if c.regions.iter().any(|a| inside(*a, r)) {

@@ -285,6 +285,52 @@ fn multirow_panel_keeps_subcaptions_in_one_crop() {
     assert!(doc.to_markdown().contains("Figure 4. Measurement"));
 }
 
+// Two boxed plots with evenly spaced tick values share one figure title.
+// Each plot becomes its own picture; a ruled grid full of numbers stays text.
+#[cfg(not(feature = "full"))]
+#[test]
+fn plots_under_one_title_are_separate_pictures() {
+    let mut content = String::new();
+    for x in [30, 220] {
+        content += &format!("{x} 300 150 100 re S ");
+        for y in [325, 350, 375] {
+            content += &format!("{x} {y} m {} {y} l S ", x + 150);
+        }
+        content += &format!(
+            "{x} 300 m {} 340 l {} 360 l {} 395 l S BT /D 8 Tf ",
+            x + 50,
+            x + 100,
+            x + 150
+        );
+        for (i, v) in ["0", "5", "10", "15"].iter().enumerate() {
+            content += &format!("1 0 0 1 {} 288 Tm ({v}) Tj ", x - 2 + 50 * i as i32);
+        }
+        for (i, v) in ["0", "1", "2"].iter().enumerate() {
+            content += &format!("1 0 0 1 {} {} Tm ({v}) Tj ", x - 12, 297 + 50 * i);
+        }
+        content += "ET ";
+    }
+    content += "BT /D 9 Tf 1 0 0 1 120 262 Tm (Figure 1. Gain and phase) Tj ET ";
+    // A ruled grid of values: numbers sit both inside and under the rules.
+    content += "30 120 340 90 re S 30 150 m 370 150 l S 30 180 m 370 180 l S BT /D 8 Tf ";
+    for row in 0..4 {
+        for col in 0..5 {
+            content += &format!(
+                "1 0 0 1 {} {} Tm ({}) Tj ",
+                40 + 70 * col,
+                190 - 30 * row,
+                10 * row + col
+            );
+        }
+    }
+    content += "ET";
+    let d = parse("pdf", &pdf(&[&content])).unwrap();
+    let m = d.to_markdown();
+    assert_eq!(d.assets.len(), 2, "{m}");
+    assert!(m.contains("Figure 1. Gain and phase"), "{m}");
+    assert!(m.contains("34"), "{m}");
+}
+
 #[test]
 fn adjacent_registers_preserve_centered_columns_and_pages() {
     let page = "BT /F 9 Tf 25 430 Td (Bit) Tj 100 0 Td (Mode) Tj 100 0 Td (Rate) Tj -200 -14 Td (10) Tj 94 0 Td (Active) Tj 106 0 Td (Fast) Tj -200 -14 Td (11) Tj 100 0 Td (Idle) Tj 100 0 Td (Slow) Tj ET";
