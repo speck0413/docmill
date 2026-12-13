@@ -572,7 +572,7 @@ fn indents(page: &mut Page) {
 }
 // A picture's labels need the native linework and the layout's
 // assembled math. Resolve them once before restoring raw PDF cells.
-fn finish_page(d: &mut Document, mut page: Page, rules: &[[f32; 4]]) {
+fn finish_page(d: &mut Document, mut page: Page, rules: &[[f32; 4]], strokes: &[ink::Segment]) {
     captions::combine(&mut page);
     indents(&mut page);
     if !d.strict_docling
@@ -580,7 +580,7 @@ fn finish_page(d: &mut Document, mut page: Page, rules: &[[f32; 4]]) {
     {
         for (i, (b, &rect)) in page.blocks.iter().zip(&page.bounds).enumerate() {
             if matches!(b, Block::Picture(_) | Block::MissingPicture) {
-                let rows = labels::figure_labels(&page, rect, rules);
+                let rows = labels::figure_labels(&page, rect, rules, strokes);
                 if !rows.rows.is_empty() {
                     d.pdf_labels.insert((n, i), rows);
                 }
@@ -678,7 +678,7 @@ pub(super) fn assemble(
                 && panels.is_none()
                 && learned::assemble(d, &mut c, &mut crops, base, running)
             {
-                finish_page(d, c.page, &c.rules);
+                finish_page(d, c.page, &c.rules, &c.strokes);
                 options.completed(d.pages.len(), count)?;
                 continue;
             }
@@ -711,7 +711,7 @@ pub(super) fn assemble(
                 .partition(|s| c.regions.iter().any(|&r| figures::inside(r, *s)));
             grids(&mut parts, &rules, &mut placed);
             columns(&mut page, parts, placed, &rules, base);
-            finish_page(d, page, &art);
+            finish_page(d, page, &art, &c.strokes);
             options.completed(d.pages.len(), count)?;
         }
     }

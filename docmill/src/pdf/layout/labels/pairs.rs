@@ -50,7 +50,7 @@ pub(super) fn callouts(rows: &[Vec<Part>]) -> Option<Vec<Vec<Part>>> {
 
 type Pair = (usize, usize);
 
-fn signal(t: &str) -> bool {
+pub(super) fn signal(t: &str) -> bool {
     !t.contains(char::is_whitespace)
         && t.len() <= 32
         && (t.chars().any(char::is_uppercase) && !t.contains(char::is_lowercase)

@@ -1,6 +1,7 @@
 //! A label is a spatial unit. Keep separate copies at different locations
 //! (in particular a bus full of zeroes), and join only adjacent glyphs.
 use super::*;
+mod links;
 mod pairs;
 
 type Rect = [f32; 4];
@@ -54,6 +55,15 @@ fn continuation(a: &Part, b: &Part) -> bool {
         && b.t.ends_with(')')
         && b.t.contains(char::is_lowercase)
         && (a.end - b.end).abs() < a.size * 0.5
+    {
+        return true;
+    }
+    if centered
+        && a.t.contains('-')
+        && a.t.contains(char::is_uppercase)
+        && !a.t.contains(char::is_lowercase)
+        && b.t.len() >= 4
+        && b.t.chars().all(char::is_uppercase)
     {
         return true;
     }
@@ -213,7 +223,12 @@ fn delayed_scripts(parts: impl Iterator<Item = Part>) -> Vec<Part> {
     result
 }
 
-pub(super) fn figure_labels(page: &Page, rect: Rect, rules: &[Rect]) -> FigureText {
+pub(super) fn figure_labels(
+    page: &Page,
+    rect: Rect,
+    rules: &[Rect],
+    strokes: &[ink::Segment],
+) -> FigureText {
     let furniture = page
         .blocks
         .iter()
@@ -232,7 +247,7 @@ pub(super) fn figure_labels(page: &Page, rect: Rect, rules: &[Rect]) -> FigureTe
     let mut lines = lines(delayed_scripts(parts));
     powers(&mut lines, rules);
     let mut rows = pairs::callouts(&lines).unwrap_or_else(|| assemble(lines));
-    let associations = if let Some(cuts) = device_panels(&rows) {
+    let mut associations = if let Some(cuts) = device_panels(&rows) {
         let mut panels = vec![Vec::new(); cuts.len() + 1];
         for p in rows.into_iter().flatten() {
             panels[cuts.partition_point(|&cut| cut < p.x)].push(p);
@@ -242,6 +257,11 @@ pub(super) fn figure_labels(page: &Page, rect: Rect, rules: &[Rect]) -> FigureTe
     } else {
         pairs::adjacent(&mut rows)
     };
+    // A verified pin sequence already assigns the terminal text.
+    // Do not turn every lead into another link to the package name.
+    if !associations.iter().any(|a| a.kind == "pin") {
+        associations.extend(links::connect(&rows, rect, rules, strokes));
+    }
     let rows = rows
         .into_iter()
         .map(|row| {

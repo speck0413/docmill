@@ -6,6 +6,7 @@ mod figures;
 mod font;
 #[cfg(feature = "full")]
 mod heron;
+mod ink;
 mod layout;
 #[derive(Debug)]
 pub(crate) struct FigureText {
@@ -90,6 +91,7 @@ impl Matrix {
 #[derive(Clone, Copy)]
 struct State {
     ctm: Matrix,
+    pen: ink::Pen,
     font: usize,
     size: f32,
     lead: f32,
@@ -117,6 +119,7 @@ struct Canvas {
     regions: Vec<[f32; 4]>,
     diagonals: Vec<[f32; 4]>,
     marks: Vec<[f32; 4]>,
+    strokes: Vec<ink::Segment>,
     last_rotation: i8,
     calls: usize,
     decoded: usize,
@@ -290,6 +293,7 @@ impl<'a> Engine<'a> {
         let mut last = [0., 0.];
         let mut ink = vec![];
         let mut diagonals = vec![];
+        let mut draft = ink::Path::default();
         for op in Content::decode_iter(bytes) {
             anyhow::ensure!(
                 c.page.cells.len() <= 100_000
@@ -302,6 +306,9 @@ impl<'a> Engine<'a> {
             let v = &op.operands;
             let n = |i| v.get(i).map_or(0., num);
             match op.operator.as_str() {
+                "w" | "d" | "G" | "g" | "RG" | "rg" | "K" | "k" | "SC" | "sc" | "SCN" | "scn" => {
+                    s.pen.set(&op.operator, v)
+                }
                 "q" => stack.push(s),
                 "Q" => s = stack.pop().unwrap_or(s),
                 "cm" if v.len() == 6 => s.ctm = s.ctm.concat(Matrix::read(v)),
@@ -370,10 +377,15 @@ impl<'a> Engine<'a> {
                     ink.push([x, y, a, b]);
                     path.extend([[x, y, a, y], [x, b, a, b], [x, y, x, b], [a, y, a, b]])
                 }
-                "m" => last = s.ctm.point(n(0), n(1)),
+                "m" => {
+                    last = s.ctm.point(n(0), n(1));
+                    draft.start(last)
+                }
+                "h" => last = draft.close(last),
                 "l" => {
                     let [x, y] = last;
                     let [a, b] = s.ctm.point(n(0), n(1));
+                    draft.line(last, [a, b]);
                     last = [a, b];
                     ink.push([x.min(a), y.min(b), x.max(a), y.max(b)]);
                     if (x - a).abs() >= 0.6 && (y - b).abs() >= 0.6 {
@@ -384,6 +396,7 @@ impl<'a> Engine<'a> {
                     }
                 }
                 "c" | "v" | "y" => {
+                    draft.cubic(last, s.ctm, &op.operator, v);
                     for pair in v.as_chunks::<2>().0 {
                         let [x, y] = last;
                         let [a, b] = s.ctm.point(num(&pair[0]), num(&pair[1]));
@@ -395,11 +408,17 @@ impl<'a> Engine<'a> {
                     }
                 }
                 "n" => {
+                    draft.clear();
                     path.clear();
                     diagonals.clear();
                     ink.clear()
                 }
                 "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" => {
+                    let fill = matches!(op.operator.as_str(), "f" | "F" | "f*");
+                    if fill || matches!(op.operator.as_str(), "s" | "b" | "b*") {
+                        draft.close(last);
+                    }
+                    draft.paint(&mut c.strokes, s.pen, s.ctm, fill);
                     c.diagonals.append(&mut diagonals);
                     c.rules.append(&mut path);
                     c.marks.append(&mut ink)
@@ -634,6 +653,7 @@ pub fn read(out: &mut Document, data: &[u8], options: &Options) -> Result<()> {
         );
         let s = State {
             ctm,
+            pen: Default::default(),
             font: 0,
             size: 0.,
             scale: 1.,

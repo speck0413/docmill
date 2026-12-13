@@ -115,6 +115,48 @@ fn labels(c: &Canvas, b: Rect, standalone: bool) -> Rect {
     rect
 }
 
+// A dimension line may be separated from the associated waveform
+// by a clear gap. Require shared x positions between the extension
+// strokes and waveform transitions before joining the two bands.
+fn annotated(c: &Canvas, marks: Vec<Rect>) -> Vec<Band> {
+    let mut out = Vec::<Band>::new();
+    for band in bands(marks, 7.) {
+        if let Some(prev) = out.last_mut()
+            && band.rect[1] - prev.rect[3] < 22.
+            && band.paths >= 5
+            && prev.paths >= 5
+            && band.rect[2] - band.rect[0] > 90.
+            && (band.rect[2] - prev.rect[2]).abs() < 3.
+            && (band.rect[0] - prev.rect[0]).abs() < 30.
+        {
+            let vertical = |r: Rect| {
+                c.rules
+                    .iter()
+                    .filter(move |p| p[2] - p[0] < 0.8 && p[3] - p[1] > 8. && inside(r, **p))
+                    .map(|p| p[0])
+                    .take(96)
+                    .collect::<Vec<_>>()
+            };
+            let mut top = vertical(prev.rect);
+            top.sort_by(f32::total_cmp);
+            top.dedup_by(|a, b| (*a - *b).abs() < 1.);
+            let below = vertical(band.rect);
+            if top
+                .iter()
+                .filter(|x| below.iter().any(|u| (*u - **x).abs() < 1.))
+                .count()
+                >= 3
+            {
+                prev.rect = union(prev.rect, band.rect);
+                prev.paths += band.paths;
+                continue;
+            }
+        }
+        out.push(band);
+    }
+    out
+}
+
 pub(super) fn find(c: &Canvas) -> Option<Regions> {
     let (w, h) = (c.page.width, c.page.height);
     if c.marks.len() < 6 || c.page.cells.len() > 5000 || c.marks.len() > 65000 {
@@ -154,7 +196,7 @@ pub(super) fn find(c: &Canvas) -> Option<Regions> {
         })
         .collect();
     let mut regions = Vec::<Rect>::new();
-    for band in bands(marks, 7.) {
+    for band in annotated(c, marks) {
         if !evidence(c, band) {
             continue;
         }
