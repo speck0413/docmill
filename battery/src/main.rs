@@ -1,4 +1,5 @@
 //! Offline end-to-end benchmark. See battery/README.md.
+mod figures;
 mod generate;
 mod observe;
 mod score;
@@ -23,6 +24,7 @@ struct Args {
     replay: Option<PathBuf>,
     generate: Option<PathBuf>,
     json: Option<PathBuf>,
+    figures: bool,
     verbose: bool,
 }
 impl Args {
@@ -48,9 +50,10 @@ impl Args {
                 "--replay" => a.replay = Some(value()?.into()),
                 "--generate" => a.generate = Some(value()?.into()),
                 "--json" => a.json = Some(value()?.into()),
+                "--figures" => a.figures = true,
                 "--verbose" => a.verbose = true,
                 _ => bail!(
-                    "usage: docmill-battery [--only train|validation|real] [--file basename] [--verbose] [--generate dir] [--save dir | --replay dir] [--json file]"
+                    "usage: docmill-battery [--figures] [--only train|validation|real] [--file basename] [--verbose] [--generate dir] [--save dir | --replay dir] [--json file]"
                 ),
             }
         }
@@ -103,6 +106,88 @@ fn real() -> Result<BTreeMap<String, Vec<Case>>> {
         grouped.entry(c.file.clone()).or_default().push(c);
     }
     Ok(grouped)
+}
+fn figure_truth() -> Result<Vec<figures::FigurePage>> {
+    include_str!("../figures.jsonl")
+        .lines()
+        .enumerate()
+        .map(|(i, s)| {
+            serde_json::from_str(s).with_context(|| format!("figures.jsonl line {}", i + 1))
+        })
+        .collect()
+}
+/// Score emitted picture boxes against the figure truth. The datasheets
+/// themselves are not distributed; they are found through DOCMILL_TRAIN_PDFS.
+fn figure_run(a: &Args) -> Result<()> {
+    let mut wanted: BTreeMap<String, Vec<figures::FigurePage>> = BTreeMap::new();
+    for p in figure_truth()? {
+        if a.enabled(&p.split, &p.file) {
+            wanted.entry(p.file.clone()).or_default().push(p);
+        }
+    }
+    let files = wanted.keys().cloned().collect::<Vec<_>>();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(2));
+    let found = std::sync::Mutex::new(BTreeMap::new());
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(file) = files.get(i) else { break };
+                    let Some(path) = source(file) else {
+                        eprintln!("SKIP missing source {file}");
+                        continue;
+                    };
+                    let selected = wanted[file].iter().map(|p| p.page).collect();
+                    let out = fs::read(path)
+                        .map_err(anyhow::Error::from)
+                        .and_then(|data| Ok(convert_bytes(&data, file, &Options::default())?))
+                        .map(|doc| pages(&doc, &selected));
+                    found.lock().unwrap().insert(file.clone(), out);
+                }
+            });
+        }
+    });
+    let mut tallies: BTreeMap<String, figures::Tally> = BTreeMap::new();
+    for (file, out) in found.into_inner().unwrap() {
+        let observed = out.with_context(|| file.clone())?;
+        for p in &wanted[&file] {
+            let pictures = observed
+                .get(&p.page)
+                .map(|o| o.pictures.iter().map(|q| q.rect).collect::<Vec<_>>())
+                .unwrap_or_default();
+            let t = tallies.entry(p.split.clone()).or_default();
+            for d in &p.drawings {
+                let (ok, best) = figures::matched(&pictures, d);
+                t.passed += usize::from(ok);
+                t.drawings += 1;
+                if a.verbose && !ok {
+                    eprintln!(
+                        "MISS {} {file} {} {}: best IoU {best:.2}; pictures {pictures:?}",
+                        p.split, p.page, d.name
+                    );
+                }
+            }
+            let stray = figures::strays(&pictures, &p.drawings);
+            t.strays += stray;
+            if a.verbose && stray > 0 {
+                eprintln!("STRAY {} {file} {}: {stray}", p.split, p.page);
+            }
+        }
+    }
+    ensure!(!tallies.is_empty(), "no figure pages found");
+    println!("split\tpassed\tdrawings\trate\tstrays");
+    for (split, t) in &tallies {
+        println!(
+            "{split}\t{}\t{}\t{:.1}%\t{}",
+            t.passed,
+            t.drawings,
+            100. * t.passed as f32 / t.drawings as f32,
+            t.strays
+        );
+    }
+    Ok(())
 }
 fn find(root: &Path, file: &str, depth: usize) -> Option<PathBuf> {
     if root.join(file).is_file() {
@@ -221,6 +306,9 @@ fn print_scores(scores: &Scores) {
 }
 fn main() -> Result<()> {
     let a = Args::read()?;
+    if a.figures {
+        return figure_run(&a);
+    }
     let mut scores = Scores::new();
     println!(
         "docmill-battery {} ({})",

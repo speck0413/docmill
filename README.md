@@ -415,6 +415,8 @@ DOCMILL_CORPUS="$(cd ../REFERENCE/corpus && pwd)" RAYON_NUM_THREADS=1 \
 
 Other external checks are also optional and are skipped unless their
 roots are set: `DOCMILL_TRUTH` (real-page battery truth directory holding
-`cases.jsonl`), `DOCMILL_TRAIN_PDFS` (extra battery inputs),
+`cases.jsonl`), `DOCMILL_TRAIN_PDFS` (extra battery inputs and the
+datasheets for `docmill-battery --figures`, which scores picture boxes
+against `battery/figures.jsonl`),
 `DOCMILL_FINDINGS` (integration findings and stores) and
 `DOCMILL_ORIGINALS` (original HTML for the store comparison).

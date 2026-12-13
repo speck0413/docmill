@@ -11,6 +11,12 @@
   linework frames it, and a drawing frame holding dimension tables still
   yields the drawing.
 
+### Added
+
+- `docmill-battery --figures` scores picture boxes against hand-checked
+  figure boxes on real datasheet pages (train and validation splits),
+  found through `DOCMILL_TRAIN_PDFS`.
+
 ## 0.3.0
 
 All crates (docmill, docmill-cli, docmill-library, docmill-battery) now
