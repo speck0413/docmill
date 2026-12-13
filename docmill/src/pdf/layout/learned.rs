@@ -208,6 +208,25 @@ fn table(c: &Canvas, r: &Cluster, base: f32) -> Vec<Block> {
     groups
 }
 
+#[test]
+fn separate_numbered_heading() {
+    assert!(!numbered_caption("Table 5."));
+    assert!(numbered_caption("Figure 1. Results"));
+    assert!(!numbered_caption("Table 5 shows all configurations."));
+}
+
+fn numbered_caption(title: &str) -> bool {
+    let title = title.trim();
+    ["Figure ", "Fig. ", "Table "].iter().any(|prefix| {
+        title
+            .strip_prefix(prefix)
+            .and_then(|s| s.split_once(char::is_whitespace))
+            .is_some_and(|(number, body)| {
+                number.starts_with(char::is_numeric) && number.ends_with('.') && !body.is_empty()
+            })
+    })
+}
+
 pub(super) fn assemble(d: &mut Document, c: &mut Canvas, pdf: &RenderPdf, base: f32) -> bool {
     if c.detected.is_empty() {
         return false;
@@ -242,14 +261,10 @@ pub(super) fn assemble(d: &mut Document, c: &mut Canvas, pdf: &RenderPdf, base: 
     // caption as ordinary prose, especially on sparse vector pages.
     for item in &mut clusters {
         if matches!(item.label, Text | Section)
-            && item.cells.first().is_some_and(|&i| {
-                let title = page.cells[i].text.trim_start();
-                ["Figure ", "Fig. ", "Table "].iter().any(|prefix| {
-                    title
-                        .strip_prefix(prefix)
-                        .is_some_and(|s| s.starts_with(char::is_numeric))
-                })
-            })
+            && item
+                .cells
+                .first()
+                .is_some_and(|&i| numbered_caption(&page.cells[i].text))
             && item.cells.len() <= 3
         {
             item.label = Caption;
