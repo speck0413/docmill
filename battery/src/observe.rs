@@ -26,6 +26,8 @@ pub struct Picture {
     pub links: Vec<Vec<String>>,
     pub origins: Vec<Vec<usize>>,
     pub spans: Vec<(String, f32, f32)>,
+    /// Association ordinal and emitted path samples in page coordinates.
+    pub traces: Vec<(usize, Vec<[f32; 2]>)>,
 }
 
 impl Picture {
@@ -71,6 +73,12 @@ impl Picture {
                 .and_then(|v| serde_json::from_value::<[f32; 2]>(v.clone()).ok())
             {
                 self.spans.push((a[1].clone(), x1, x2));
+            }
+            if let Some(trace) = link.get("trace") {
+                self.traces.push((
+                    self.links.len(),
+                    serde_json::from_value(trace.clone()).unwrap(),
+                ));
             }
             self.links.push(a);
         }

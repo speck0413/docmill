@@ -9,7 +9,7 @@ use pdf::Plate;
 use std::fmt::Write;
 
 pub const BOOKS: usize = 32;
-pub const PAGES: usize = 43;
+pub const PAGES: usize = 45;
 pub const TRAIN: usize = 24;
 pub const SEED: u64 = 0x6b71_5ca2_a311_94e8;
 
@@ -334,6 +334,10 @@ pub fn book(index: usize) -> (Vec<u8>, Vec<Case>) {
             42 => {
                 diagrams::periods(&mut p, &mut r);
                 "intervals"
+            }
+            43 | 44 => {
+                diagrams::crossing(&mut p, &mut r, i == 43);
+                if i == 43 { "cross-color" } else { "cross-dash" }
             }
             _ => unreachable!(),
         };

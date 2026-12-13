@@ -252,6 +252,20 @@ pub(super) fn plot(p: &mut Plate, r: &mut Rng) {
         ));
         p.label(205., y + 3., &name);
         p.label(518., y2 + 3., &tag);
+        let samples = [0.08_f32, 0.37, 0.78, 0.96]
+            .into_iter()
+            .map(|t| {
+                let s = 1. - t;
+                [
+                    126. * s * s * s
+                        + 3. * bend * s * s * t
+                        + 3. * 350. * s * t * t
+                        + 510. * t * t * t,
+                    y2 + 110. * s * s * s + 240. * s * s * t,
+                ]
+            })
+            .collect();
+        f.traces.push((name.clone(), samples));
         f.links
             .push(vec!["series".into(), name.clone(), tag.clone()]);
         f.labels.extend([name, tag]);
@@ -896,4 +910,74 @@ pub(super) fn periods(p: &mut Plate, r: &mut Rng) {
         p.raw(&format!("104 {b} m 118 {b} l 118 {top} l 246 {top} l 246 {b} l 371 {b} l 371 {top} l 542 {top} l S"));
     }
     p.figure(f)
+}
+
+// Two traces exchange vertical order. Only the swatch, not position
+// in the legend or painting order, determines the answer.
+pub(super) fn crossing(p: &mut Plate, r: &mut Rng, color: bool) {
+    let mut f = Figure {
+        rect: [61., 145., 532., 498.],
+        ..Default::default()
+    };
+    p.rect(120., 146., 412., 304.);
+    p.raw("q 0.7 G 0.25 w");
+    for i in 0..=6 {
+        let x = 120. + i as f32 * 412. / 6.;
+        p.line(x, 146., x, 450.);
+        p.text("H", 8., x - 2., 464., &i.to_string());
+    }
+    p.raw("Q");
+    let axis = "Output (µV)";
+    let xaxis = "Time (s)";
+    // Draw adjacent rotated runs in reverse geometric order.
+    for (s, y) in [("V)", 311.4), ("µ", 316.8), ("Output (", 360.)] {
+        p.print("M", 9., 71., y, s, true);
+    }
+    p.text("H", 10., 289., 496., xaxis);
+    f.labels.extend(strings(&[axis, xaxis]));
+    f.links.extend([
+        strings(&["axis", "Output", "(µV)"]),
+        strings(&["axis", "Time", "(s)"]),
+    ]);
+    let mut names = strings(&["Trim A", "Trim B", "Trim C"]);
+    names.swap(0, r.int(3));
+    names.swap(1, r.int(3));
+    let gap = r.range(8.7, 12.8);
+    let styles = if color {
+        ["0 0 0 RG", "0.9 0 0 RG", "0 0 0.95 RG"]
+    } else {
+        ["0 G", "0 G [3 3] 0 d", "0 G [8 2] 0 d"]
+    };
+    let mut order = vec![0, 1, 2];
+    order.swap(0, r.int(3));
+    for &i in &order {
+        let y = 161. + gap * i as f32;
+        let name = &names[i];
+        p.raw(&format!("q {} 1 w 361 {y} m 383 {y} l S Q", styles[i]));
+        p.text("H", 8., 389., y + 2.7, name);
+        f.labels.push(name.clone());
+    }
+    for (i, &j) in order.iter().rev().enumerate() {
+        let name = names[j].clone();
+        let offset = r.range(-9., 9.);
+        let mut pts = vec![];
+        let mut coords = String::new();
+        for k in 0..=8 {
+            let x = 120. + 51.5 * k as f32;
+            let y = if i == 0 {
+                219. + k as f32 * 23.
+            } else if i == 1 {
+                409. - k as f32 * 24.
+            } else {
+                300. + (k as f32 - 4.).powi(2) * 3.
+            } + offset;
+            write!(coords, "{x} {y} {} ", if k == 0 { "m" } else { "l" }).unwrap();
+            if [1, 3, 5, 7].contains(&k) {
+                pts.push([x, y]);
+            }
+        }
+        p.raw(&format!("q {} 1 w {coords} S Q", styles[j]));
+        f.traces.push((name, pts));
+    }
+    p.figure(f);
 }

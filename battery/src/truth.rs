@@ -47,6 +47,8 @@ pub struct Figure {
     pub links: Vec<Vec<String>>,
     /// Dimension name and x coordinates of its two measured edges.
     pub spans: Vec<(String, f32, f32)>,
+    /// Legend key and at least two locations on its painted curve.
+    pub traces: Vec<(String, Vec<[f32; 2]>)>,
 }
 
 impl Table {
@@ -91,6 +93,14 @@ impl Case {
         for f in &self.figures {
             let [l, t, r, b] = f.rect;
             assert!(l < r && t < b);
+            for (label, points) in &f.traces {
+                assert!(f.labels.contains(label) && points.len() >= 2);
+                assert!(
+                    points
+                        .iter()
+                        .all(|&[x, y]| (l..=r).contains(&x) && (t..=b).contains(&y))
+                )
+            }
             assert!(
                 f.links
                     .iter()

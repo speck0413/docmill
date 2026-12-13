@@ -181,7 +181,7 @@ fn paired(rows: &[Vec<String>], link: &[String]) -> bool {
         // already a complete relation. Require the entire native label.
         link[0] == "axis"
             && link[2].starts_with(['(', '['])
-            && row.iter().any(|v| norm(v) == norm(&link[1..].join(" ")))
+            && row.iter().any(|v| norm(v) == norm(&link[1..].join(" ")) || norm(v)==norm(&link[1..].concat()))
             || row.len() == 2 && norm(&row[0]) == norm(&link[1]) && norm(&row[1]) == norm(&link[2])
             || link[0] == "pin"
                 && row.len().is_multiple_of(2)
@@ -192,6 +192,50 @@ fn paired(rows: &[Vec<String>], link: &[String]) -> bool {
                     .all(|r| r[0].parse::<u16>().is_ok() && r[1].chars().any(char::is_alphabetic))
                 && row.as_chunks::<2>().0.iter().any(|r| r == &link[1..])
     })
+}
+// Distance to the *line*, not just its vertices. Check several
+// separated points so two curves crossing once cannot pass for one another.
+fn follows(trace: &[[f32; 2]], truth: &[[f32; 2]]) -> bool {
+    truth.iter().all(|&[x, y]| {
+        trace.windows(2).any(|w| {
+            let [[l, t], [r, b]] = [w[0], w[1]];
+            let (dx, dy) = (r - l, b - t);
+            let k = (((x - l) * dx + (y - t) * dy) / (dx * dx + dy * dy).max(0.001)).clamp(0., 1.);
+            (l + dx * k - x).hypot(t + dy * k - y) <= 1.5
+        })
+    })
+}
+fn local(p: &Picture, r: Rect, id: usize) -> bool {
+    if p.positions.is_empty() {
+        return true;
+    }
+    let [x, y, u, v] = p.positions[id];
+    let [l, t, r, b] = r;
+    covers(
+        [l - 3., t - 3., r + 3., b + 3.],
+        [(x + u) * 0.5, (y + v) * 0.5],
+    )
+}
+fn supports(p: &Picture, i: usize, f: &Figure) -> bool {
+    if p.origins
+        .get(i)
+        .is_some_and(|o| !o.iter().all(|&j| local(p, f.rect, j)))
+    {
+        return false;
+    }
+    let a = &p.links[i];
+    if a.len() == 2 && a[0] == "interval" {
+        return p.spans.iter().any(|(t, x, y)| {
+            a[1] == *t
+                && f.spans.iter().any(|(n, l, r)| {
+                    norm(t) == norm(n) && (x - l).abs() <= 3. && (y - r).abs() <= 3.
+                })
+        });
+    }
+    if a.len() == 2 && a[0] == "series" {
+        return f.traces.iter().any(|(key, _)| norm(key) == norm(&a[1]));
+    }
+    f.links.iter().any(|e| same_link(a, e))
 }
 // Either one crop per panel or a reasonably tight montage. The whole
 // page cannot pass for an isolated panel.
@@ -221,15 +265,7 @@ fn picture_score(f: &Figure, p: &Picture, peers: &[Figure], s: &mut Score, miss:
             f.rect, p.rect, coverage, iou, p.pixels
         ));
     }
-    let nearby = |id: usize| {
-        if p.positions.is_empty() {
-            return true;
-        }
-        let [x, y, u, v] = p.positions[id];
-        let [l, t, r, b] = f.rect;
-        let probe = [l - 3., t - 3., r + 3., b + 3.];
-        covers(probe, [(x + u) * 0.5, (y + v) * 0.5])
-    };
+    let nearby = |id: usize| local(p, f.rect, id);
     let mut i = 0;
     let rows = p
         .rows
@@ -286,6 +322,25 @@ fn picture_score(f: &Figure, p: &Picture, peers: &[Figure], s: &mut Score, miss:
             norm(t) == norm(label) && (left - a).abs() <= 3. && (right - b).abs() <= 3.
         })) {
             miss.push(format!("span {label:?} {left}..{right}"));
+        }
+    }
+    for (key, points) in &f.traces {
+        let mut predicted = false;
+        let hits = p.traces.iter().any(|(i, line)| {
+            let a = &p.links[*i];
+            if a.len() < 2
+                || a[0] != "series"
+                || norm(&a[1]) != norm(key)
+                || !nearby(p.origins[*i][0])
+            {
+                return false;
+            }
+            predicted = true;
+            follows(line, points)
+        });
+        if !s.associations.add(hits) {
+            s.false_links += usize::from(predicted);
+            miss.push(format!("curve {key:?}"))
         }
     }
 }
@@ -358,24 +413,8 @@ pub fn score(c: &Case, observed: Option<&Page>) -> (Score, Vec<String>) {
                 miss.push(format!("extra picture {:?}", p.rect))
             }
             if known {
-                for a in &p.links {
-                    if a.len() == 2
-                        && a[0] == "interval"
-                        && p.spans.iter().any(|(t, x, y)| {
-                            a[1] == *t
-                                && c.figures.iter().flat_map(|f| &f.spans).any(|(n, l, r)| {
-                                    norm(t) == norm(n) && (x - l).abs() <= 3. && (y - r).abs() <= 3.
-                                })
-                        })
-                    {
-                        continue;
-                    }
-                    if !c
-                        .figures
-                        .iter()
-                        .flat_map(|f| &f.links)
-                        .any(|e| same_link(a, e))
-                    {
+                for (link, a) in p.links.iter().enumerate() {
+                    if !c.figures.iter().any(|f| supports(p, link, f)) {
                         s.false_links += 1;
                         miss.push(format!("false link {a:?}"));
                     }
@@ -533,4 +572,12 @@ fn montage_cannot_borrow_another_panels_legend() {
             if x == 0. { (0, 0) } else { (1, 1) }
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_crossing_is_not_a_curve_match() {
+    let path = [[20., 20.], [50., 50.], [100., 100.]];
+    assert!(follows(&path, &[[24., 24.], [80., 81.]]));
+    assert!(!follows(&path, &[[20., 80.], [50., 50.], [80., 20.]]));
 }

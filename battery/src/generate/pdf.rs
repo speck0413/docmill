@@ -283,6 +283,12 @@ impl Plate {
             *a += self.dx;
             *b += self.dx;
         }
+        for (_, points) in &mut f.traces {
+            for [x, y] in points {
+                *x += self.dx;
+                *y += self.dy;
+            }
+        }
         self.case.figures.push(f);
     }
     pub fn finish(&mut self, name: &str, cat: &str) {
