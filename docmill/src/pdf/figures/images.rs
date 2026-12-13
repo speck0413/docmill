@@ -30,8 +30,12 @@ impl<'a> Crops<'a> {
         let [x, y, u, v] = rect;
         let (l, w) = window(x, u, img.width())?;
         let (t, h) = window(y, v, img.height())?;
-        let rect = [l, t, l + w, t + h].map(|v| v as f32 * 0.5);
         let image = image::imageops::crop_imm(img, l, t, w, h).to_image();
+        // The bitmap keeps legible context around shallow drawings, but the
+        // provenance is the drawing itself on the displayed page. A padded
+        // box would grow small figures by up to 48 points per side pair.
+        let (pw, ph) = (img.width() as f32 * 0.5, img.height() as f32 * 0.5);
+        let rect = [x.max(0.), y.max(0.), u.min(pw), v.min(ph)];
         Some((d.image(Some(image.into())), rect))
     }
 
@@ -48,8 +52,8 @@ impl<'a> Crops<'a> {
     }
 }
 
-// The padding belongs to provenance too. Centre shallow charts in at
-// least 96 pixels of context, shifting inwards at the sheet boundary.
+// Centre shallow charts in at least 96 pixels of context, shifting
+// inwards at the sheet boundary. The padding is not part of provenance.
 fn window(start: f32, end: f32, limit: u32) -> Option<(u32, u32)> {
     if !start.is_finite()
         || !end.is_finite()
