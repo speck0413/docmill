@@ -343,7 +343,7 @@ impl Library {
     /// existing path. A failed integrity check removes the incomplete output.
     pub fn materialize(&self, id: DocId, path: impl AsRef<Path>) -> Result<PathBuf> {
         let path = path.as_ref();
-        let mut file = File::options().write(true).create_new(true).open(path)?;
+        let mut file = disk::create_private(path)?;
         let result = self.copy(id, &mut file).and_then(|()| Ok(file.sync_all()?));
         drop(file);
         if let Err(e) = result {

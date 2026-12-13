@@ -45,8 +45,20 @@ pub fn at(file: &File, pos: u64, out: &mut [u8]) -> Result<()> {
     Ok(())
 }
 
+// Set permissions at creation, before attaching any conversation data.
+pub fn create_private(path: &Path) -> Result<File> {
+    let mut options = File::options();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    Ok(options.open(path)?)
+}
+
 pub fn create(path: &Path) -> Result<()> {
-    let mut file = File::options().write(true).create_new(true).open(path)?;
+    let mut file = create_private(path)?;
     file.lock()?;
     file.write_all(MAGIC)?;
     file.write_all(&crate::FORMAT_VERSION.to_le_bytes())?;

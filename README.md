@@ -106,8 +106,9 @@ chunk includes its caption and the label rows extracted from the source.
 - `rm ID` removes the document from the live directory and search
   statistics. **Old commits and original bytes remain in the file.**
   To exclude that history, build a fresh collection from the desired
-  attachments. Treat collections as private, trusted files. Keep a
-  collection on a local filesystem with reliable locking and sync.
+  attachments. Treat collections as private, trusted files. On Unix,
+  creation of collections and extracted originals requests mode `0600`.
+  Keep a collection on a local filesystem with reliable locking and sync.
 
 ### Machine-readable CLI
 

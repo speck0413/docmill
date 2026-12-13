@@ -16,6 +16,20 @@ const SHEET: &str = "<h1>Device</h1><h2>Electrical</h2>\
     <h2>Other</h2><p>Test pad J7</p>";
 const RAW: &[u8] = b"Pin,Voltage\r\nGPIO_2,33mV\r\n";
 
+#[cfg(unix)]
+#[test]
+fn new_collections_and_extractions_are_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = Temp::new();
+    let lib = Library::create(temp.file()).unwrap();
+    let doc = lib.add_bytes(RAW, "pins.csv", &Default::default()).unwrap();
+    let output = lib.materialize(doc.id, temp.0.join("export.csv")).unwrap();
+    for path in [temp.file(), output] {
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "{path:?} has mode {mode:o}");
+    }
+}
+
 #[test]
 fn cache_preserves_original_and_exact_agent_export() {
     let temp = Temp::new();
