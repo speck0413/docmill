@@ -49,6 +49,33 @@ fn page_title(clusters: &mut Vec<Cluster>, page: &Page, base: f32) -> Option<Clu
 
 fn arrange(clusters: &mut Vec<Cluster>, page: &Page, rules: &[Rect]) {
     clusters.retain(|c| !matches!(c.label, Header | Footer | Form | KeyValue));
+    // A centred title, note or figure can form a separate root in the
+    // overlap graph. On a single-column page with successive numbered
+    // headings, follow the printed order across such interruptions.
+    let headings = clusters
+        .iter()
+        .filter(|c| {
+            c.label == Section
+                && c.rect[0] < page.width * 0.2
+                && c.cells.first().is_some_and(|&i| {
+                    page.cells[i]
+                        .text
+                        .trim_start()
+                        .starts_with(|c: char| c.is_ascii_digit())
+                })
+        })
+        .count();
+    if headings >= 2
+        && clusters
+            .iter()
+            .any(|c| c.rect[2] - c.rect[0] > page.width * 0.62)
+        && !clusters
+            .iter()
+            .any(|c| c.rect[0] > page.width * 0.49 && c.rect[2] - c.rect[0] > page.width * 0.24)
+    {
+        clusters.sort_by(|a, b| a.rect[1].total_cmp(&b.rect[1]));
+        return;
+    }
     let rects = clusters.iter().map(|r| r.rect).collect::<Vec<_>>();
     let ids = reading::order(&rects, page.width, page.height, rules);
     let mut old = clusters.drain(..).map(Some).collect::<Vec<_>>();
@@ -212,8 +239,70 @@ fn physical_tables(c: &mut Canvas) {
     }
 }
 
+// Shading around a program listing can resemble a table or image. A
+// left-aligned stack of monospaced lines without a column divider is
+// stronger evidence than the tint. Leave physically solved tables alone.
+fn listing(c: &Canvas, rect: Rect) -> Option<Rect> {
+    let [l, t, r, b] = rect;
+    if r - l < 100.
+        || b - t < 24.
+        || c.tables.iter().any(|(a, _)| post::coverage(rect, *a) > 0.7)
+        || c.pics.iter().any(|(p, _)| figures::inside(rect, *p))
+        || c.rules.iter().any(|&[x, y, u, v]| {
+            u - x < 1. && x > l + 12. && x < r - 12. && v.min(b) - y.max(t) > 0.45 * (b - t)
+        })
+    {
+        return None;
+    }
+    let parts = c
+        .page
+        .cells
+        .iter()
+        .filter(|p| figures::inside(rect, p.bbox) && !p.text.trim().is_empty())
+        .map(Part::from)
+        .filter(|p| p.mono)
+        .collect::<Vec<_>>();
+    if parts.len() < 3 {
+        return None;
+    }
+    let rows = lines(parts);
+    if rows.len() < 3
+        || rows
+            .iter()
+            .filter(|row| row[0].x < l + (r - l) * 0.25 && compact(row).len() == 1)
+            .count()
+            * 4
+            < rows.len() * 3
+    {
+        return None;
+    }
+    Some(extent(&rows))
+}
+fn exclude_listings(c: &mut Canvas) {
+    let mut regions = vec![];
+    for r in &c.detected {
+        let label = post::LABELS[r.label];
+        if matches!(label, Table | Picture)
+            && r.score >= label.threshold()
+            && let Some(rect) = listing(c, r.rect)
+        {
+            regions.push((r.rect, rect));
+        }
+    }
+    for (old, rect) in regions {
+        c.detected
+            .retain(|r| r.rect != old || !matches!(post::LABELS[r.label], Table | Picture));
+        c.detected.push(heron::Region {
+            rect,
+            label: post::LABELS.iter().position(|l| *l == Code).unwrap(),
+            score: 1.,
+        });
+    }
+}
+
 pub(crate) fn prepare(c: &mut Canvas, pdf: &RenderPdf) {
     physical_tables(c);
+    exclude_listings(c);
     let scale = 1024. / c.page.height;
     let mut image = None;
     for r in c.detected.iter().filter(|r| post::LABELS[r.label] == Table) {
@@ -357,7 +446,18 @@ pub(super) fn assemble(
         return false;
     }
     let mut visible = c.detected.clone();
-    visible.retain(|r| post::LABELS[r.label] != Picture || !figures::images::ornament(c, r.rect));
+    visible.retain(|r| {
+        post::LABELS[r.label] != Picture
+            || !figures::images::ornament(c, r.rect)
+                && (r.rect[3] - r.rect[1] >= 15.
+                    || c.pics.iter().any(|(p, _)| figures::inside(r.rect, *p))
+                    || c.marks
+                        .iter()
+                        .filter(|&&p| figures::inside(r.rect, p))
+                        .take(8)
+                        .count()
+                        >= 8)
+    });
     // On sparse charts, expand to the native stroke and axis-label bounds.
     // Do this before assignment to avoid emitting the axis title as a heading.
     if page.cells.len() < 10 && !visible.iter().any(|r| post::LABELS[r.label] == Caption) {

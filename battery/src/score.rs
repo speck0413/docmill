@@ -193,13 +193,28 @@ fn paired(rows: &[Vec<String>], link: &[String]) -> bool {
                 && row.as_chunks::<2>().0.iter().any(|r| r == &link[1..])
     })
 }
-fn picture_score(f: &Figure, p: &Picture, s: &mut Score, miss: &mut Vec<String>) {
+// Either one crop per panel or a reasonably tight montage. The whole
+// page cannot pass for an isolated panel.
+fn picture_score(f: &Figure, p: &Picture, peers: &[Figure], s: &mut Score, miss: &mut Vec<String>) {
     let a = overlap(p.rect, f.rect);
     let coverage = a / area(f.rect);
-    let iou = a / (area(f.rect) + area(p.rect) - a);
+    let mut target = f.rect;
+    if f.panel {
+        for other in peers
+            .iter()
+            .filter(|o| o.panel && overlap(o.rect, p.rect) >= 0.85 * area(o.rect))
+        {
+            for i in [0, 1] {
+                target[i] = target[i].min(other.rect[i]);
+                target[i + 2] = target[i + 2].max(other.rect[i + 2]);
+            }
+        }
+    }
+    let intersection = overlap(target, p.rect);
+    let iou = intersection / (area(target) + area(p.rect) - intersection);
     if !s
         .crops
-        .add(coverage >= 0.85 && (f.panel || iou >= 0.50) && p.pixels.into_iter().all(|n| n >= 96))
+        .add(coverage >= 0.85 && iou >= 0.50 && p.pixels.into_iter().all(|n| n >= 96))
     {
         miss.push(format!(
             "crop {:?} got {:?} {:.2} coverage, {:.2} IoU {:?}",
@@ -330,6 +345,7 @@ pub fn score(c: &Case, observed: Option<&Page>) -> (Score, Vec<String>) {
                 mapped.insert(i);
                 p
             }),
+            &c.figures,
             &mut s,
             &mut miss,
         );
@@ -461,7 +477,7 @@ mod tests {
             ..Picture::default()
         };
         let mut s = Score::default();
-        picture_score(&f, &p, &mut s, &mut vec![]);
+        picture_score(&f, &p, &[], &mut s, &mut vec![]);
         assert_eq!((s.labels.hit, s.associations.hit, s.crops.hit), (2, 0, 0));
     }
 }
@@ -489,7 +505,17 @@ fn montage_cannot_borrow_another_panels_legend() {
             pos[2] += x;
         }
         let mut s = Score::default();
-        picture_score(&f, &p, &mut s, &mut vec![]);
+        picture_score(
+            &f,
+            &p,
+            &[Figure {
+                rect: [211., 10., 410., 200.],
+                panel: true,
+                ..Default::default()
+            }],
+            &mut s,
+            &mut vec![],
+        );
         assert_eq!(s.crops.hit, 1);
         assert_eq!(
             (s.labels.hit, s.associations.hit),

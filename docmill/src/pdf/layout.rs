@@ -652,7 +652,9 @@ pub(super) fn assemble(
             if pdf.is_some() {
                 figures::images::consolidate(&mut c);
             }
-            let panels = figures::panels::find(&c);
+            let panels = figures::panels::find(&c)
+                .map(|v| v.into_iter().map(|(i, r)| (Some(i), r)).collect())
+                .or_else(|| figures::vectors::find(&c));
             #[cfg(feature = "full")]
             if pdf.is_some()
                 && panels.is_none()

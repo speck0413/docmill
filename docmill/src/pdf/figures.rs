@@ -2,6 +2,7 @@
 pub(super) mod drawings;
 pub(super) mod images;
 pub(super) mod panels;
+pub(super) mod vectors;
 use super::*;
 pub(super) use images::Crops;
 type Rect = [f32; 4];
@@ -260,7 +261,7 @@ pub(super) fn extract(
     d: &mut Document,
     c: &mut Canvas,
     crops: &mut Crops,
-    panels: Option<Vec<(usize, Rect)>>,
+    panels: Option<vectors::Regions>,
 ) -> Vec<(f32, Block, Rect)> {
     let mut out = vec![];
     let mut regions = vec![];
@@ -268,7 +269,7 @@ pub(super) fn extract(
     let framed = panels.is_some();
     if let Some(plots) = panels {
         for (i, r) in plots {
-            regions.push((Some(&c.page.cells[i]), r));
+            regions.push((i.map(|i| &c.page.cells[i]), r));
             c.regions.push(r);
         }
     } else {
@@ -314,14 +315,16 @@ pub(super) fn extract(
             c.regions = vec![panel];
         }
     }
-    regions.extend(
-        drawings::find(c)
-            .into_iter()
-            .filter(|(_, r)| !c.regions.iter().any(|&p| inside(p, *r) || inside(*r, p)))
-            .map(|(i, r)| (i.map(|i| &c.page.cells[i]), r)),
-    );
-    c.regions = regions.iter().map(|(_, r)| *r).collect();
-    regions.extend(uncaptioned(c).into_iter().map(|r| (None, r)));
+    if !framed {
+        regions.extend(
+            drawings::find(c)
+                .into_iter()
+                .filter(|(_, r)| !c.regions.iter().any(|&p| inside(p, *r) || inside(*r, p)))
+                .map(|(i, r)| (i.map(|i| &c.page.cells[i]), r)),
+        );
+        c.regions = regions.iter().map(|(_, r)| *r).collect();
+        regions.extend(uncaptioned(c).into_iter().map(|r| (None, r)));
+    }
     c.regions.clear();
     for (cap, r) in regions {
         if c.regions.iter().any(|a| inside(*a, r)) {
