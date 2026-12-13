@@ -13,6 +13,7 @@ Conversion options
   --index                     Write <stem>.index.json beside Markdown
   --page-markers              Insert page comments in Markdown
   --compact-tables            Trim Markdown table padding
+  --speaker-notes             Append presenter notes to each PPTX slide
   --strict-docling            Omit additional PDF figure labels
   --pdf-spacing native|docling
                               Join raised digits (default) or separate them
@@ -38,6 +39,10 @@ fn main() -> Result<()> {
             while let Some(flag) = args.next() {
                 if flag == "--index" {
                     indexed = true;
+                    continue;
+                }
+                if flag == "--speaker-notes" {
+                    settings.speaker_notes = true;
                     continue;
                 }
                 if flag == "--strict-docling" {

@@ -65,6 +65,8 @@ pub struct Options {
     pub strict_docling: bool,
     /// Separate small raised numeric runs from surrounding words in PDFs.
     pub docling_spacing: bool,
+    /// Append presenter notes to their slide in PPTX documents (default off).
+    pub speaker_notes: bool,
     /// PDF pages, slides, or worksheets. Other formats have one logical page.
     pub max_pages: Option<usize>,
     /// Maximum source file size, before decompression.

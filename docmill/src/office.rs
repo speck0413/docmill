@@ -49,12 +49,21 @@ fn text(n: Node) -> String {
         .collect()
 }
 fn links(z: &mut Parts, path: &str) -> Links {
+    relationships(z, path, None)
+}
+fn relationships(z: &mut Parts, path: &str, kind: Option<&str>) -> Links {
     let (dir, file) = path.rsplit_once('/').unwrap_or(("", path));
     let mut out = Links::new();
     if let Ok(s) = xml(z, &format!("{dir}/_rels/{file}.rels"))
         && let Ok(doc) = Xml::parse(&s)
     {
         for rel in doc.descendants().filter(|n| n.has_tag_name("Relationship")) {
+            if let Some(kind) = kind
+                && (attr(rel, "Type").rsplit('/').next() != Some(kind)
+                    || attr(rel, "TargetMode") == "External")
+            {
+                continue;
+            }
             let target = attr(rel, "Target");
             let dest = if attr(rel, "TargetMode") == "External" {
                 target.to_string()
@@ -343,6 +352,34 @@ fn slide(d: &mut Document, z: &mut Parts, rels: &Links, p: &mut Page, root: Node
     }
     Ok(())
 }
+/// Follow the slide relationship, since slide and note part numbers
+/// need not agree. Ignore dates, headers, footers and slide thumbnails.
+fn speaker_notes(z: &mut Parts, path: &str, p: &mut Page) -> Result<()> {
+    let notes = relationships(z, path, Some("notesSlide"));
+    let Some(name) = notes.values().min() else {
+        return Ok(());
+    };
+    let xml = xml(z, name)?;
+    let doc = Xml::parse(&xml)?;
+    let mut first = true;
+    for sp in doc.descendants().filter(|n| n.has_tag_name("sp")) {
+        if find(sp, "ph").is_some() && prop(sp, "ph", "type") != "body" {
+            continue;
+        }
+        for para in sp.descendants().filter(|n| n.has_tag_name("p")) {
+            let line = text(para);
+            if line.trim().is_empty() {
+                continue;
+            }
+            if first {
+                p.blocks.push(Block::Heading(2, "Speaker notes".into()));
+                first = false;
+            }
+            p.blocks.push(Block::Text(line.trim().into()));
+        }
+    }
+    Ok(())
+}
 fn coord(s: &str) -> Option<(usize, usize)> {
     let mut col = 0usize;
     for c in s.bytes().take_while(u8::is_ascii_alphabetic) {
@@ -389,6 +426,7 @@ fn sheet(p: &mut Page, root: Node, shared: &[String]) -> Result<()> {
         p.width = p.width.max(col as f32);
         p.height = p.height.max(row as f32)
     }
+    let mut horizontal = BTreeMap::new();
     for r in root.descendants().filter(|x| x.has_tag_name("mergeCell")) {
         if let Some((start, end)) = attr(r, "ref").split_once(':')
             && let (Some(a), Some(b)) = (coord(start), coord(end))
@@ -405,6 +443,9 @@ fn sheet(p: &mut Page, root: Node, shared: &[String]) -> Result<()> {
                 (b.0.saturating_sub(a.0) + 1) * (b.1.saturating_sub(a.1) + 1) * (t.len() + 64),
             );
             limits::check(Limit::ExpandedBytes, expanded, limits::TEXT_LIMIT)?;
+            if a.0 == b.0 && a.1 < b.1 {
+                horizontal.insert(a, b.1);
+            }
             for i in a.0..=b.0 {
                 for j in a.1..=b.1 {
                     cells.insert((i, j), t.clone());
@@ -437,9 +478,26 @@ fn sheet(p: &mut Page, root: Node, shared: &[String]) -> Result<()> {
             limits::CELL_LIMIT,
         )?;
         for span in cols.chunk_by(|a, b| *b == *a + 1) {
-            p.blocks.push(Block::Table(
-                group
+            // A full-width merge above distinct columns is a single
+            // worksheet title. A partial merge still belongs to the grid.
+            let mut rows = group.as_slice();
+            if let [title, next, ..] = rows
+                && horizontal
+                    .get(&(*title, span[0]))
+                    .is_some_and(|end| Some(end) == span.last())
+                && span
                     .iter()
+                    .filter_map(|col| cells.get(&(*next, *col)))
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len()
+                    >= 2
+                && let Some(value) = cells.get(&(*title, span[0]))
+            {
+                p.blocks.push(Block::Text(value.clone()));
+                rows = &rows[1..];
+            }
+            p.blocks.push(Block::Table(
+                rows.iter()
                     .map(|r| {
                         span.iter()
                             .map(|c| cells.remove(&(*r, *c)).unwrap_or_default())
@@ -492,7 +550,10 @@ pub fn read(d: &mut Document, data: &[u8], kind: &str, options: &Options) -> Res
         if slides {
             p.width = prop(doc.root(), "sldSz", "cx").parse().unwrap_or(0.);
             p.height = prop(doc.root(), "sldSz", "cy").parse().unwrap_or(0.);
-            slide(d, &mut z, &rels, &mut p, part.root())?
+            slide(d, &mut z, &rels, &mut p, part.root())?;
+            if options.speaker_notes {
+                speaker_notes(&mut z, path, &mut p)?;
+            }
         } else {
             sheet(&mut p, part.root(), &shared)?;
             for drawing in part.descendants().filter(|x| x.has_tag_name("drawing")) {
