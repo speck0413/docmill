@@ -38,6 +38,7 @@ pub struct Document {
     image_mode: ImageMode,
     markdown_options: MarkdownOptions,
     strict_docling: bool,
+    html_parents: std::collections::HashMap<usize, web::Parent>,
     pdf_labels: std::collections::HashMap<(usize, usize), pdf::LabelRows>,
 }
 #[derive(Default, Debug)]
@@ -142,7 +143,7 @@ fn load(
         "docx" | "pptx" | "xlsx" => office::read(&mut d, data, kind, options)?,
         "html" | "htm" | "md" | "markdown" => web::read(
             &mut d,
-            std::str::from_utf8(data)?.trim_start_matches('\u{feff}'),
+            &web::decode(data, kind.starts_with('m'))?,
             kind.starts_with('m'),
             local.then_some(path),
         )?,

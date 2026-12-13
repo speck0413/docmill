@@ -2,6 +2,64 @@ use super::*;
 use anyhow::Result;
 use base64::Engine;
 use scraper::{ElementRef as El, Html, Selector};
+/// Parse attributes with the HTML tokenizer so ordering, quoting, case,
+/// comments and text that looks like markup follow the same rules as the DOM.
+fn declared_charset(data: &[u8]) -> Option<&'static encoding_rs::Encoding> {
+    use encoding_rs::Encoding;
+    let head = String::from_utf8_lossy(&data[..data.len().min(16384)]);
+    let doc = Html::parse_document(&head);
+    for meta in doc.select(&select("meta")) {
+        let mut label = meta.attr("charset");
+        if label.is_none()
+            && meta
+                .attr("http-equiv")
+                .is_some_and(|a| a.trim().eq_ignore_ascii_case("content-type"))
+            && let Some(content) = meta.attr("content")
+        {
+            label = content.split(';').find_map(|part| {
+                let (k, v) = part.split_once('=')?;
+                k.trim()
+                    .eq_ignore_ascii_case("charset")
+                    .then(|| v.trim().trim_matches(['\'', '"']))
+            });
+        }
+        if let Some(enc) = label.and_then(|s| Encoding::for_label_no_replacement(s.as_bytes())) {
+            // An HTML in-band declaration is itself ASCII compatible.
+            return Some(
+                if enc == encoding_rs::UTF_16LE || enc == encoding_rs::UTF_16BE {
+                    encoding_rs::UTF_8
+                } else {
+                    enc
+                },
+            );
+        }
+    }
+    None
+}
+
+pub(super) fn decode(data: &[u8], markdown: bool) -> Result<std::borrow::Cow<'_, str>> {
+    use encoding_rs::{Encoding, UTF_8, WINDOWS_1252};
+    if markdown {
+        return Ok(std::str::from_utf8(data)?
+            .trim_start_matches('\u{feff}')
+            .into());
+    }
+    let (enc, bom) = Encoding::for_bom(data).unwrap_or_else(|| {
+        (
+            declared_charset(data).unwrap_or_else(|| {
+                if std::str::from_utf8(data).is_ok() {
+                    UTF_8
+                } else {
+                    WINDOWS_1252
+                }
+            }),
+            0,
+        )
+    });
+    enc.decode_without_bom_handling_and_without_replacement(&data[bom..])
+        .with_context(|| format!("invalid {} HTML", enc.name()))
+}
+
 fn hidden(e: El) -> bool {
     matches!(
         e.value().name(),
@@ -39,9 +97,6 @@ fn append(runs: &mut Vec<Run>, style: &Run, t: &str) {
     }
 }
 fn node_text(runs: &mut Vec<Run>, style: &Run, t: &str) {
-    if t.trim().is_empty() && t.contains('\n') {
-        return;
-    }
     let mut out = String::new();
     for c in t.chars() {
         if c.is_whitespace() {
@@ -69,19 +124,10 @@ fn collect(e: El, mut style: Run, runs: &mut Vec<Run>) {
         _ => {}
     }
     for c in e.children() {
-        if e.value().name() == "dd"
-            && c.value().as_text().is_some_and(|t| t.trim().is_empty())
-            && c.prev_sibling()
-                .and_then(El::wrap)
-                .is_some_and(|a| a.value().name() == "p")
-            && c.next_sibling()
-                .and_then(El::wrap)
-                .is_some_and(|a| a.value().name() == "p")
-        {
-            append(runs, &style, " ")
-        }
         if let Some(t) = c.value().as_text() {
-            node_text(runs, &style, t)
+            if e.value().name() != "blockquote" || !t.trim().is_empty() {
+                node_text(runs, &style, t)
+            }
         } else if let Some(a) = El::wrap(c)
             && !hidden(a)
         {
@@ -170,7 +216,16 @@ fn grid(e: El) -> Result<Block> {
             while rows[i].get(j).is_some_and(Option::is_some) {
                 j += 1
             }
-            let text = inline(cell);
+            // Docling uses the original whitespace for text-only cells.
+            // Rich cells are walked and their inline styles are preserved.
+            let text = if cell.child_elements().next().is_none() {
+                vec![Run {
+                    text: raw(cell).trim().replace(['—', '–'], "-"),
+                    ..Default::default()
+                }]
+            } else {
+                inline(cell)
+            };
             total += w * h * (text.iter().map(|r| r.text.len() + 80).sum::<usize>() + 32);
             anyhow::ensure!(
                 total < 128_000_000 && rows.len() * (j + w) < 4_000_000,
@@ -199,6 +254,14 @@ fn grid(e: El) -> Result<Block> {
         .collect();
     Ok(Block::RichTable(rows, heads))
 }
+/// Floating content in a list belongs to the item, or to the description
+/// group itself when there is no text before the nested object.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Parent {
+    Item(usize),
+    Descriptions(usize),
+}
+
 struct Walk<'a> {
     doc: &'a mut Document,
     path: Option<&'a Path>,
@@ -233,6 +296,9 @@ impl Walk<'_> {
                     .unwrap_or(1);
                 for item in e.child_elements().filter(|a| !hidden(*a)) {
                     let kind = item.value().name();
+                    if tag == "dl" && !matches!(kind, "dt" | "dd") {
+                        continue;
+                    }
                     let depth = level + usize::from(kind == "dd");
                     let marker = if tag == "ol" {
                         format!("{n}.")
@@ -240,32 +306,53 @@ impl Walk<'_> {
                         "-".into()
                     };
                     n = n.saturating_add(1);
-                    let definitions = kind == "dd" && item.select(&select("dl")).next().is_some();
-                    let runs = if kind == "dt" {
-                        vec![Run {
-                            text: words(&raw(item)),
-                            bold: true,
-                            link: item
-                                .select(&select("a[href]"))
-                                .next()
-                                .and_then(|a| a.attr("href"))
-                                .map(String::from),
-                            ..Default::default()
-                        }]
-                    } else {
-                        inline(item)
-                    };
-                    if !runs.is_empty() && !definitions {
+                    let definitions =
+                        kind == "dd" && item.child_elements().any(|e| e.value().name() == "dl");
+                    let mut runs = inline(item);
+                    if !self.markdown {
+                        if let [only] = runs.as_mut_slice() {
+                            // A simple list item is a TextItem, even for one
+                            // code fragment. Mixed content gets an InlineGroup.
+                            only.code = false;
+                            only.text = words(&only.text);
+                        }
+                        if kind == "dt" {
+                            for run in &mut runs {
+                                run.bold = true;
+                            }
+                        }
+                    }
+                    let emitted = !runs.is_empty() && !definitions;
+                    if emitted {
                         self.blocks.push(Block::RichList(depth, marker, runs))
                     }
                     for sub in item.select(&select("ol,ul,dl,pre,img,table")) {
+                        if definitions && sub.value().name() == "pre" {
+                            continue;
+                        }
                         if sub
                             .ancestors()
                             .filter_map(El::wrap)
                             .find(|x| matches!(x.value().name(), "li" | "dt" | "dd"))
                             == Some(item)
                         {
-                            self.visit(sub, depth + usize::from(!definitions))?
+                            let start = self.blocks.len();
+                            self.visit(sub, depth + usize::from(!definitions))?;
+                            if !definitions && self.blocks.len() > start {
+                                let nested = matches!(sub.value().name(), "ul" | "ol" | "dl");
+                                if emitted && !nested {
+                                    for i in start..self.blocks.len() {
+                                        self.doc.html_parents.insert(i, Parent::Item(depth));
+                                    }
+                                } else if kind == "dd" && !emitted {
+                                    let end = if nested { start + 1 } else { self.blocks.len() };
+                                    for i in start..end {
+                                        self.doc
+                                            .html_parents
+                                            .insert(i, Parent::Descriptions(depth));
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -288,6 +375,12 @@ impl Walk<'_> {
                 }
             }
             "img" => {
+                if !self.markdown
+                    && !matches!(self.blocks.last(), Some(Block::Caption(_)))
+                    && let Some(alt) = e.attr("alt").filter(|a| !a.trim().is_empty())
+                {
+                    self.blocks.push(Block::Caption(words(alt)));
+                }
                 let b = e.attr("src").and_then(|src| image_bytes(src, self.path));
                 self.blocks
                     .push(self.doc.picture(b.as_deref().unwrap_or_default()));
@@ -322,7 +415,12 @@ impl Walk<'_> {
                 let mut s = vec![];
                 for c in e.children() {
                     if let Some(t) = c.value().as_text() {
-                        node_text(&mut s, &Run::default(), t)
+                        // Newline-only nodes between children of a structural
+                        // container are indentation. Inside phrasing content
+                        // they carry a word boundary, even between tags.
+                        if tag == "p" || !t.trim().is_empty() || !t.contains('\n') {
+                            node_text(&mut s, &Run::default(), t)
+                        }
                     } else if let Some(a) = El::wrap(c)
                         && !hidden(a)
                     {

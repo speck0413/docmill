@@ -406,6 +406,24 @@ impl<'a> Writer<'a> {
                 page = self.part_number;
             }
         }
+        let owner = if matches!(label, "table" | "picture" | "caption" | "list_item") {
+            let parent = self.resolve(&n["parent"]);
+            if label == "caption"
+                && parent.is_some_and(|p| matches!(string(&p["label"]), "table" | "picture"))
+            {
+                parent.and_then(|p| self.resolve(&p["parent"]))
+            } else {
+                parent
+            }
+        } else {
+            None
+        };
+        let in_item = owner.is_some_and(|p| p["label"] == "list_item");
+        let before = if in_item && before == "\n" {
+            "\n\n"
+        } else {
+            before
+        };
         let start = out.text.len();
         let sep = |out: &Render| {
             if out.text.len() == start {
@@ -509,7 +527,21 @@ impl<'a> Writer<'a> {
                 "-".into()
             };
             let pad = "    ".repeat(level);
-            value = format!("{pad}{m} {}", value.replace('\n', &format!("\n{pad}")))
+            let empty_parent = owner.is_some_and(|p| {
+                p["children"][0]["$ref"] == n["self_ref"]
+                    && self
+                        .resolve(&p["parent"])
+                        .is_some_and(|g| g["label"] == "list")
+            });
+            let first = if empty_parent && level > 0 {
+                format!("{}-   ", "    ".repeat(level - 1))
+            } else {
+                pad.clone()
+            };
+            value = format!("{first}{m} {}", value.replace('\n', &format!("\n{pad}")))
+        } else if !value.is_empty() && owner.is_some_and(|p| p["label"] == "list" || in_item) {
+            let pad = " ".repeat(level * 4 + usize::from(in_item) * 2);
+            value = format!("{pad}{}", value.replace('\n', &format!("\n{pad}")))
         }
         if !value.is_empty() {
             let (actual, range) = out.emit(sep(out), &value, page);
@@ -528,7 +560,8 @@ impl<'a> Writer<'a> {
             .chain(children)
         {
             if let Some(child) = self.resolve(r) {
-                let nested = usize::from(label == "list_item" && child["label"] == "list");
+                let nested =
+                    usize::from(matches!(label, "list" | "list_item") && child["label"] == "list");
                 self.node(
                     child,
                     Scope {

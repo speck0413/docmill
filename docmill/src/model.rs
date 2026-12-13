@@ -186,6 +186,29 @@ impl DoclingDocument {
                 }
             }
             let mut parent = sections.last().map_or(&root, |s| &s.1).clone();
+            let attachment = doc.html_parents.get(&idx);
+            if let Some(owner) = attachment {
+                match *owner {
+                    web::Parent::Item(level) => {
+                        if let Some((_, item)) = lists.get(level) {
+                            parent = item.clone();
+                        }
+                    }
+                    web::Parent::Descriptions(depth) => {
+                        let depth = depth.min(lists.len());
+                        lists.truncate(depth + 1);
+                        if lists.len() == depth
+                            && let Some((_, owner)) = lists.last()
+                        {
+                            let group = self.group(owner, "list", "descriptions");
+                            lists.push((group.clone(), group));
+                        }
+                        if let Some((group, _)) = lists.get(depth) {
+                            parent = group.clone()
+                        }
+                    }
+                }
+            }
             let mut runs = None;
             let mut item = match b {
                 Block::RichHeading(level, r) => {
@@ -320,7 +343,7 @@ impl DoclingDocument {
                 }
                 item["prov"] = provenance(page, [l, t, r, bot], len, doc.kind == "pdf");
             }
-            if !matches!(b, Block::List { .. } | Block::RichList(..)) {
+            if attachment.is_none() && !matches!(b, Block::List { .. } | Block::RichList(..)) {
                 lists.clear()
             }
             let floating_block = matches!(
@@ -393,7 +416,9 @@ impl DoclingDocument {
             if let Some(r) = runs {
                 self.inline(&path, r);
             }
-            if let Some(list) = lists.last_mut() {
+            if matches!(b, Block::List { .. } | Block::RichList(..))
+                && let Some(list) = lists.last_mut()
+            {
                 list.1 = path.clone()
             }
             if let Block::Heading(n, _) | Block::RichHeading(n, _) = b
