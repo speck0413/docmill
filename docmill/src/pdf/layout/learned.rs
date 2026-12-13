@@ -15,6 +15,38 @@ fn text(page: &Page, reg: &Cluster) -> String {
     }
     s
 }
+pub(super) fn running_text(page: &mut Page, running: impl Fn(&Cell, f32) -> bool) {
+    for c in &page.cells {
+        if !running(c, page.height) || c.text.trim().is_empty() {
+            continue;
+        }
+        let header = c.bbox[1] < page.height / 2.;
+        let mut in_logo = false;
+        for (block, &r) in page.blocks.iter_mut().zip(&page.bounds) {
+            if !figures::inside(r, c.bbox) {
+                continue;
+            }
+            match block {
+                Block::Picture(_) => in_logo = true,
+                Block::Text(t) | Block::Heading(_, t) if t.trim() == c.text.trim() => {
+                    *block = Block::Furniture(header, c.text.clone());
+                    in_logo = false;
+                    break;
+                }
+                Block::Furniture(..) => {
+                    in_logo = false;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        if in_logo {
+            page.blocks.push(Block::Furniture(header, c.text.clone()));
+            page.bounds.push(c.bbox);
+        }
+    }
+}
+
 fn arrange(clusters: &mut Vec<Cluster>, page: &Page, rules: &[Rect]) {
     clusters.retain(|c| !matches!(c.label, Header | Footer | Form | KeyValue));
     let rects = clusters.iter().map(|r| r.rect).collect::<Vec<_>>();

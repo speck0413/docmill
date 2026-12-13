@@ -913,6 +913,15 @@ pub(super) fn assemble(
         .map_or(10., |(k, _)| k as f32)
         .max(1.);
     let count = cs.len();
+    // A running chapter title can vary across the book. Near the outer
+    // edge, repeated placement in a section is sufficient evidence.
+    let running = |cell: &Cell, height: f32| {
+        let y = cell.bbox[1] / height;
+        !(0.078..0.92).contains(&y)
+            && margins
+                .get(&signature(cell, y))
+                .is_some_and(|&n| n >= 3 && (n * 5 > count || n >= 5 && !(0.06..0.94).contains(&y)))
+    };
     // Keep the host callback on the caller's thread in source order. Bound
     // speculative work during parallel inference and stop between pages.
     for batch in cs.chunks_mut(12) {
@@ -928,6 +937,10 @@ pub(super) fn assemble(
             if let Some(pdf) = pdf
                 && learned::assemble(d, &mut c, pdf, base)
             {
+                // The detector may absorb a running header into the edge
+                // of a logo. Record that text as furniture so it is not
+                // duplicated in the picture's native labels.
+                learned::running_text(&mut c.page, &running);
                 d.pages.push(c.page);
                 options.completed(d.pages.len(), count)?;
                 continue;
@@ -936,14 +949,11 @@ pub(super) fn assemble(
             let mut page = c.page;
             placed.extend(c.pics.into_iter().map(|(r, b)| (r[1], b, r)));
             for cell in &page.cells {
-                let y = cell.bbox[1] / page.height;
-                if !(0.078..0.92).contains(&y)
-                    && margins
-                        .get(&signature(cell, y))
-                        .is_some_and(|n| *n >= 3 && n * 5 > count)
-                {
-                    page.blocks
-                        .push(Block::Furniture(y < 0.5, cell.text.clone()));
+                if running(cell, page.height) {
+                    page.blocks.push(Block::Furniture(
+                        cell.bbox[1] < page.height / 2.,
+                        cell.text.clone(),
+                    ));
                     page.bounds.push(cell.bbox);
                 }
             }
@@ -951,15 +961,9 @@ pub(super) fn assemble(
                 .cells
                 .iter()
                 .filter(|cell| {
-                    let y = cell.bbox[1] / page.height;
-                    if c.regions.iter().any(|r| figures::inside(*r, cell.bbox)) {
-                        return false;
-                    }
                     !cell.text.trim().is_empty()
-                        && ((0.078..0.92).contains(&y)
-                            || !margins
-                                .get(&signature(cell, y))
-                                .is_some_and(|n| *n >= 3 && n * 5 > count))
+                        && !running(cell, page.height)
+                        && !c.regions.iter().any(|r| figures::inside(*r, cell.bbox))
                 })
                 .map(Part::from)
                 .collect();

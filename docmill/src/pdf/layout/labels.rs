@@ -1,6 +1,7 @@
 //! A label is a spatial unit. Keep separate copies at different locations
 //! (in particular a bus full of zeroes), and join only adjacent glyphs.
 use super::*;
+mod pairs;
 
 type Rect = [f32; 4];
 
@@ -129,8 +130,29 @@ pub(crate) fn figure_labels(page: &Page, rect: Rect) -> Vec<Vec<(String, Rect)>>
         })
         .map(Part::from)
         .collect();
+    let lines = lines(parts);
+    let mut rows = pairs::callouts(&lines).unwrap_or_else(|| assemble(lines));
+    if let Some(cuts) = device_panels(&rows) {
+        let mut panels = vec![Vec::new(); cuts.len() + 1];
+        for p in rows.into_iter().flatten() {
+            panels[cuts.partition_point(|&cut| cut < p.x)].push(p);
+        }
+        rows = panels;
+    } else {
+        pairs::adjacent(&mut rows);
+    }
+    rows.into_iter()
+        .map(|row| {
+            row.into_iter()
+                .map(|p| (sanitize(&p.t), [p.x, p.top, p.end, p.bottom]))
+                .collect()
+        })
+        .collect()
+}
+
+fn assemble(lines: Vec<Vec<Part>>) -> Vec<Vec<Part>> {
     let mut rows: Vec<Vec<Part>> = Vec::new();
-    for row in lines(parts) {
+    for row in lines {
         let mut current: Vec<Part> = Vec::new();
         for mut p in horizontally_joined(row) {
             p.t = sanitize(&p.t);
@@ -160,18 +182,5 @@ pub(crate) fn figure_labels(page: &Page, rect: Rect) -> Vec<Vec<(String, Rect)>>
             rows.push(current)
         }
     }
-    if let Some(cuts) = device_panels(&rows) {
-        let mut panels = vec![Vec::new(); cuts.len() + 1];
-        for p in rows.into_iter().flatten() {
-            panels[cuts.partition_point(|&cut| cut < p.x)].push(p);
-        }
-        rows = panels;
-    }
-    rows.into_iter()
-        .map(|row| {
-            row.into_iter()
-                .map(|p| (p.t, [p.x, p.top, p.end, p.bottom]))
-                .collect()
-        })
-        .collect()
+    rows
 }

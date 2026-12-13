@@ -439,3 +439,53 @@ fn exponents_and_stacked_fractions_are_text() {
             .contains("tFALL = – (RDIS) × CL × ln (V10% / V90%)")
     );
 }
+
+#[test]
+fn diagram_keys_retain_their_associations_and_exclude_running_logos() {
+    let (Some(t), Some(a), Some(d)) = (tmp(), ads(), rp23()) else {
+        return;
+    };
+    for key in ["Simplified Schematic", "Block Diagram"] {
+        let labels = t.labels(1, key);
+        for (k, name) in ["SCL", "GND", "ALERT", "ADD0", "V+", "SDA"]
+            .iter()
+            .enumerate()
+        {
+            let n = (k + 1).to_string();
+            assert!(
+                labels.windows(2).any(|w| w == [n.as_str(), *name]),
+                "{labels:?}"
+            );
+        }
+    }
+    for (key, name) in [
+        ("Supply Voltage", "1.4V to 3.6V"),
+        ("Supply Bypass Capacitor", "0.01µF"),
+        ("Pullup Resistors", "5kΩ"),
+    ] {
+        assert!(
+            t.labels(1, "Simplified Schematic")
+                .windows(2)
+                .any(|w| w == [key, name])
+        );
+    }
+    let labels = d.labels(22, "Figure 4.");
+    for (key, name) in [
+        ("RP", "Raspberry Pi"),
+        ("2", "Number of cores"),
+        ("3", "Type of core"),
+        ("5", "floor(log2(RAM"),
+        ("0", "floor(log2(nonvolatile"),
+    ] {
+        assert!(
+            labels
+                .windows(2)
+                .any(|w| w[0] == key && w[1].starts_with(name)),
+            "{labels:?}"
+        );
+    }
+    for (doc, n) in [(a, 6), (a, 12), (t, 16)] {
+        assert!(!doc.page(n).contains("www.ti.com"), "running header on {n}");
+    }
+    assert!(!d.page(22).trim_end().ends_with("Introduction"));
+}

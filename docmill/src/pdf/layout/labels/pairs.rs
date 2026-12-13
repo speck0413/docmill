@@ -1,0 +1,154 @@
+//! Reading order within diagrams whose labels have matching keys.
+//! Keep both source items and both bounding boxes, even for tiny pin numbers.
+use super::Part;
+
+/// A row of large symbols above staggered callouts. Require one aligned
+/// description per symbol. This rules out ordinary titles and plot axes.
+pub(super) fn callouts(rows: &[Vec<Part>]) -> Option<Vec<Vec<Part>>> {
+    let (top, rest) = rows.split_first()?;
+    if !(3..=16).contains(&rest.len()) || top.len() < 3 || rest.iter().any(|r| r.len() != 1) {
+        return None;
+    }
+    let mut keys = top.clone();
+    // A PDF run may cover the prefix and the first digit separated by
+    // thin space. Use the repeated digit width and inter-digit gap.
+    if top.len() + 1 == rest.len()
+        && let Some((prefix, digit)) = top[0].t.split_once('\u{2009}')
+        && !prefix.is_empty()
+        && digit.len() == 1
+        && digit.starts_with(|c: char| c.is_ascii_digit())
+        && top[1..]
+            .iter()
+            .all(|p| p.t.len() == 1 && p.t.starts_with(|c: char| c.is_ascii_digit()))
+    {
+        let mut v = top[0].clone();
+        v.t = digit.into();
+        v.x = v.end - (top[1].end - top[1].x);
+        keys[0].end = v.x - (top[1].x - top[0].end).max(0.);
+        if keys[0].end <= keys[0].x || v.end <= v.x {
+            return None;
+        }
+        keys[0].t = prefix.into();
+        keys.insert(1, v);
+    }
+    if keys.len() != rest.len() {
+        return None;
+    }
+    let mut notes = rest.iter().map(|r| &r[0]).collect::<Vec<_>>();
+    notes.sort_by(|a, b| a.x.total_cmp(&b.x));
+    keys.into_iter()
+        .zip(notes)
+        .map(|(key, note)| {
+            (key.size > note.size * 1.8
+                && key.t.len() <= 6
+                && note.t.contains(' ')
+                && ((key.x + key.end) * 0.5 - note.x).abs() < note.size * 0.6)
+                .then(|| vec![key, note.clone()])
+        })
+        .collect()
+}
+
+fn pins(parts: &[&Part]) -> Vec<(usize, usize)> {
+    let mut nums = parts
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| p.t.parse::<usize>().ok().map(|v| (v, i)))
+        .collect::<Vec<_>>();
+    if !(4..=96).contains(&nums.len()) {
+        return vec![];
+    }
+    nums.sort_unstable();
+    let mut pairs = Vec::new();
+    for (k, &(v, i)) in nums.iter().enumerate() {
+        let p = parts[i];
+        // Require a consecutive pinout, with numbers arranged in columns.
+        if v != k + 1
+            || !nums
+                .iter()
+                .any(|&(_, j)| j != i && (parts[j].x - p.x).abs() < p.size * 0.35)
+        {
+            return vec![];
+        }
+        let Some((j, _)) = parts
+            .iter()
+            .enumerate()
+            .filter_map(|(j, q)| {
+                let dx = (p.x - q.end).max(q.x - p.end);
+                let dy = (p.y - q.y).abs();
+                (dx >= 0.
+                    && dx < p.size * 3.
+                    && dy < p.size * 1.1
+                    && (q.size - p.size).abs() < p.size * 0.2
+                    && q.t.len() >= 2
+                    && q.t.starts_with(|c: char| c.is_ascii_uppercase())
+                    && !q.t.contains(char::is_whitespace)
+                    && !q.t.contains(char::is_lowercase))
+                .then_some((j, dx.hypot(dy)))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+        else {
+            return vec![];
+        };
+        if pairs.iter().any(|&(_, id)| id == j) {
+            return vec![];
+        }
+        pairs.push((i, j));
+    }
+    pairs
+}
+
+/// A component name can be followed by a value in a smaller column,
+/// competing with another component at the very same height.
+pub(super) fn adjacent(rows: &mut Vec<Vec<Part>>) {
+    let parts = rows.iter().flatten().collect::<Vec<_>>();
+    if parts.len() > 512 {
+        return;
+    }
+    let mut pairs = pins(&parts);
+    for (i, a) in parts.iter().enumerate() {
+        if !a.t.contains(' ')
+            || !a.t.starts_with(char::is_uppercase)
+            || !a.t.contains(char::is_lowercase)
+        {
+            continue;
+        }
+        if let Some((j, _)) = parts
+            .iter()
+            .enumerate()
+            .skip(i + 1)
+            .take(12)
+            .find(|(j, b)| {
+                let gap = (b.top - a.bottom) / a.size;
+                b.t.starts_with(|c: char| c.is_ascii_digit())
+                    && b.t.ends_with(char::is_alphabetic)
+                    && (0.0..1.0).contains(&gap)
+                    && (a.x + a.end - b.x - b.end).abs() < a.size * 3.
+                    && !pairs.iter().any(|&(_, id)| id == *j)
+            })
+        {
+            pairs.push((i, j));
+        }
+    }
+    if pairs.is_empty() {
+        return;
+    }
+    let mut next = vec![None; parts.len()];
+    let mut skip = vec![false; parts.len()];
+    for (i, j) in pairs {
+        next[i] = Some(parts[j].clone());
+        skip[j] = true;
+    }
+    let mut index = 0;
+    for row in rows.iter_mut() {
+        let mut new = Vec::new();
+        for p in row.drain(..) {
+            if !skip[index] {
+                new.push(p);
+                new.extend(next[index].take());
+            }
+            index += 1;
+        }
+        *row = new;
+    }
+    rows.retain(|row| !row.is_empty());
+}
