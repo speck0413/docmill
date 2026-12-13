@@ -297,6 +297,14 @@ impl<'a> Font<'a> {
                     encoding_rs::WINDOWS_1252.decode(bytes).0.into_owned()
                 }
             });
+        // Code 0 selecting CID 0 is the .notdef glyph, which carries no
+        // character, even where ToUnicode maps it to U+FFFD. Producers
+        // paint it as filler.
+        let s = if self.decoder.is_some() && key == 0 && id == 0 && s == "\u{fffd}" {
+            String::new()
+        } else {
+            s
+        };
         let width = self.widths.get(&id).copied().unwrap_or_else(|| {
             if self.decoder.is_some() || !self.widths.is_empty() {
                 return self.default;

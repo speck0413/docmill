@@ -66,6 +66,7 @@ fn collection(doc: &Pdf, desc: &Dict) -> Option<CidFamily> {
 pub(super) struct Decoder<'a> {
     encoding: Option<Rc<CMap>>,
     collection: Option<Rc<CMap>>,
+    unknown: bool,
     doc: &'a Pdf,
     metrics: &'a Dict,
     glyphs: OnceCell<HashMap<u32, char>>,
@@ -73,14 +74,19 @@ pub(super) struct Decoder<'a> {
 
 impl<'a> Decoder<'a> {
     pub(super) fn new(doc: &'a Pdf, font: &Dict, metrics: &'a Dict, cache: &mut Cache) -> Self {
+        let mut unknown = false;
         let encoding = get(doc, font, b"Encoding").and_then(|o| {
             if let Ok(n) = o.as_name() {
                 if matches!(n, b"Identity-H" | b"Identity-V") {
                     return None;
                 }
-                cache.named(CMapName::from_bytes(n))
+                let map = cache.named(CMapName::from_bytes(n));
+                unknown = map.is_none();
+                map
             } else {
-                read(doc, o).map(Rc::new)
+                let map = read(doc, o).map(Rc::new);
+                unknown = map.is_none();
+                map
             }
         });
         let family = collection(doc, metrics)
@@ -96,7 +102,13 @@ impl<'a> Decoder<'a> {
             });
         Self {
             encoding,
-            collection: family.and_then(|name| cache.named(name)),
+            // Without the encoding CMap a code is not a CID. Guessing one
+            // through the collection would print plausible wrong characters,
+            // so such glyphs count as undecoded unless ToUnicode maps them.
+            collection: family
+                .filter(|_| !unknown)
+                .and_then(|name| cache.named(name)),
+            unknown,
             glyphs: OnceCell::new(),
             doc,
             metrics,
@@ -105,19 +117,40 @@ impl<'a> Decoder<'a> {
 
     pub(super) fn code(&self, bytes: &[u8]) -> (usize, u32, u32) {
         if let Some(map) = &self.encoding {
-            let mut code = 0;
-            for (i, &b) in bytes.iter().take(4).enumerate() {
-                code = code << 8 | u32::from(b);
-                let len = (i + 1) as u8;
-                let mapped = map.lookup_cid_code(code, len);
-                if mapped.is_some()
-                    || std::iter::successors(Some(map.as_ref()), |m| m.base())
-                        .flat_map(CMap::codespace_ranges)
-                        .any(|range| {
-                            range.byte_len() == len && (range.low()..=range.high()).contains(&code)
+            let prefix = |len: usize| {
+                bytes[..len]
+                    .iter()
+                    .fold(0, |code, &b| code << 8 | u32::from(b))
+            };
+            // The codespace decides the code length (PDF 32000 9.7.6.2):
+            // the shortest prefix whose every byte lies inside a declared
+            // range. Compare bytes, not integers: <8140> <9ffc> excludes
+            // 0x8200. A 4-byte UTF-32 code can start with bytes that also
+            // form a mapped 2-byte code in a base map.
+            let ranges = std::iter::successors(Some(map.as_ref()), |m| m.base())
+                .flat_map(CMap::codespace_ranges)
+                .collect::<Vec<_>>();
+            for len in 1..=bytes.len().min(4) {
+                let inside = ranges.iter().any(|r| {
+                    usize::from(r.byte_len()) == len
+                        && (0..len).all(|k| {
+                            let shift = 8 * (len - 1 - k);
+                            let lo = (r.low() >> shift) & 0xff;
+                            let hi = (r.high() >> shift) & 0xff;
+                            (lo..=hi).contains(&u32::from(bytes[k]))
                         })
-                {
-                    return (i + 1, code, mapped.unwrap_or(0));
+                });
+                if inside {
+                    let code = prefix(len);
+                    let cid = map.lookup_cid_code(code, len as u8).unwrap_or(0);
+                    return (len, code, cid);
+                }
+            }
+            // A damaged codespace: take the shortest code the map resolves.
+            for len in 1..=bytes.len().min(4) {
+                let code = prefix(len);
+                if let Some(cid) = map.lookup_cid_code(code, len as u8) {
+                    return (len, code, cid);
                 }
             }
             return (1, bytes[0].into(), 0);
@@ -128,7 +161,7 @@ impl<'a> Decoder<'a> {
     }
 
     pub(super) fn fallback(&self, id: u32) -> Option<BfString> {
-        if id == 0 {
+        if id == 0 || self.unknown {
             return None;
         }
         if let Some(s) = self

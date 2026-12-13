@@ -198,3 +198,93 @@ fn no_replacement_in_successful_text_formats() {
     }
     assert!(parse("html", b"<p>&#xFFFD;</p>").is_err());
 }
+
+#[test]
+fn predefined_cjk_cmaps_and_collections_decode() {
+    // Character codes through predefined encoding CMaps to CIDs, then CIDs
+    // through the collection's UCS2 map, with no ToUnicode in the file.
+    let cases: &[(&str, &str, &str, &str)] = &[
+        ("Identity-H", "GB1", "<002211cf0ed3>", "A中文"),
+        ("UniGB-UCS2-H", "GB1", "<4e2d6587>", "中文"),
+        ("UniGB-UTF16-H", "GB1", "<4e2d6587>", "中文"),
+        ("GB-EUC-H", "GB1", "<d6d0cec4>", "中文"),
+        ("GBK-EUC-H", "GB1", "<41d6d0>", "A中"),
+        ("UniJIS-UCS2-H", "Japan1", "<65e5672c>", "日本"),
+        ("UniJIS-UTF16-H", "Japan1", "<30423044d842df9f>", "あい𠮟"),
+        ("90ms-RKSJ-H", "Japan1", "<4193fa967b>", "A日本"),
+        ("UniKS-UCS2-H", "Korea1", "<ac00>", "가"),
+        ("KSCms-UHC-H", "Korea1", "<b0a1>", "가"),
+        ("UniCNS-UCS2-H", "CNS1", "<4e2d>", "中"),
+        ("B5pc-H", "CNS1", "<a4a4>", "中"),
+    ];
+    for (enc, ord, hex, want) in cases {
+        let b = cid(
+            enc,
+            ord,
+            "",
+            None,
+            &[&format!("BT /X 12 Tf 80 240 Td {hex} Tj ET")],
+        );
+        let d = parse("pdf", &b).unwrap_or_else(|e| panic!("{enc}: {e}"));
+        let t = d.pages[0]
+            .cells
+            .iter()
+            .map(|c| c.text.as_str())
+            .collect::<String>();
+        assert_eq!(&t, want, "{enc}");
+        assert!(d.warnings.is_empty(), "{enc}: {:?}", d.warnings);
+    }
+}
+
+#[test]
+fn to_unicode_ranges_with_surrogates_and_mixed_code_lengths() {
+    // One- and two-byte codes in the same string, ranges whose destination
+    // is a surrogate pair (the low unit increments) and multi-character
+    // ligature destinations.
+    let enc = "begincmap
+        2 begincodespacerange <00><7f> <8000><ffff> endcodespacerange
+        1 begincidrange <00><7f> 0 endcidrange
+        1 begincidrange <8000><ffff> 128 endcidrange endcmap";
+    let local = "2 begincodespacerange <00><7f> <8000><ffff> endcodespacerange
+        2 beginbfrange <41><43><0041> <9001><9003><D840DC00> endbfrange
+        2 beginbfchar <9100><00660069> <9101><4E2D> endbfchar";
+    let b = cid(
+        enc,
+        "Identity",
+        local,
+        None,
+        &["BT /X 12 Tf 40 300 Td <41900142900391009101> Tj ET"],
+    );
+    let d = parse("pdf", &b).unwrap();
+    assert_eq!(d.pages[0].cells[0].text, "A𠀀B𠀂fi中");
+    assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+}
+
+#[test]
+fn unknown_encoding_cmap_never_guesses_characters() {
+    // Without the named encoding the codes are not CIDs. The collection
+    // must not turn them into plausible but wrong characters.
+    let b = cid(
+        "UniJIS-UTF32-H",
+        "Japan1",
+        "",
+        None,
+        &["BT /X 12 Tf 80 240 Td <00020b9f00020b9f> Tj ET"],
+    );
+    let e = parse("pdf", &b).unwrap_err().to_string();
+    assert!(e.contains("page 1") && e.contains("glyph"), "{e}");
+}
+
+#[test]
+fn notdef_filler_is_not_text_and_not_a_decoding_failure() {
+    let b = cid(
+        "Identity-H",
+        "Identity",
+        "1 beginbfrange <0030><0039><0030> endbfrange 1 beginbfchar <0000><fffd> endbfchar",
+        None,
+        &["BT /X 12 Tf 44 221 Td <0031000000320000> Tj ET"],
+    );
+    let d = parse("pdf", &b).unwrap();
+    assert_eq!(d.pages[0].cells[0].text, "12");
+    assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+}
