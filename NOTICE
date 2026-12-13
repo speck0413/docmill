@@ -1,0 +1,8 @@
+docmill is a Rust port of ideas, algorithms and behaviour from Docling
+(https://github.com/docling-project/docling), Copyright (c) 2024 International
+Business Machines, MIT License, including docling-core, docling-parse and
+docling-ibm-models (MIT).
+
+Model weights, when used, keep their own licences:
+- docling-layout-heron: Apache-2.0
+- docling-models (TableFormer): CDLA-Permissive-2.0
