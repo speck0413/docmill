@@ -22,9 +22,10 @@ pub(super) fn caption(c: &Cell) -> bool {
     ["Figure ", "Fig. ", "图 "].iter().any(|s| {
         c.text.trim().strip_prefix(s).is_some_and(|v| {
             v.starts_with(char::is_numeric)
-                && v.split_whitespace()
-                    .next()
-                    .is_some_and(|n| n.ends_with('.') || n.ends_with(':'))
+                && v.split_whitespace().next().is_some_and(|n| {
+                    (n.ends_with('.') || n.ends_with(':'))
+                        && n.chars().all(|c| c.is_alphanumeric() || ".:-".contains(c))
+                })
         })
     })
 }
@@ -91,6 +92,25 @@ pub(super) fn bare(page: &Page, cap: &Cell) -> bool {
 /// numbered heading. Justified prose can arrive one word per cell; a label
 /// next to a drawing cannot be told from such a word without its line.
 pub(super) fn prose(page: &Page) -> Vec<bool> {
+    kinds(page).into_iter().map(|k| k != Line::Label).collect()
+}
+
+/// Mark the cells in long lines of running text only.
+pub(super) fn running(page: &Page) -> Vec<bool> {
+    kinds(page)
+        .into_iter()
+        .map(|k| k == Line::Running)
+        .collect()
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Line {
+    Label,
+    Title,
+    Running,
+}
+
+fn kinds(page: &Page) -> Vec<Line> {
     let mut order = (0..page.cells.len())
         .filter(|&i| !upright_label(&page.cells[i]) && !page.cells[i].text.trim().is_empty())
         .collect::<Vec<_>>();
@@ -98,7 +118,7 @@ pub(super) fn prose(page: &Page) -> Vec<bool> {
         let (p, q) = (&page.cells[a].bbox, &page.cells[b].bbox);
         p[1].total_cmp(&q[1]).then(p[0].total_cmp(&q[0]))
     });
-    let mut out = vec![false; page.cells.len()];
+    let mut out = vec![Line::Label; page.cells.len()];
     let mut used = vec![false; order.len()];
     for k in 0..order.len() {
         if used[k] {
@@ -149,10 +169,15 @@ pub(super) fn prose(page: &Page) -> Vec<bool> {
             && n.split('.').all(|d| d.chars().all(|c| c.is_ascii_digit()))
             && word.starts_with(char::is_uppercase)
             && word.chars().filter(|c| c.is_lowercase()).count() >= 3;
-        if titled || heading || chars > 45 {
-            for i in line {
-                out[i] = true;
-            }
+        let kind = if titled || heading {
+            Line::Title
+        } else if chars > 45 {
+            Line::Running
+        } else {
+            Line::Label
+        };
+        for i in line {
+            out[i] = kind;
         }
     }
     out
@@ -174,6 +199,51 @@ pub(super) fn underline(c: &Canvas, [l, t, r, b]: Rect) -> bool {
 fn upright_label(c: &Cell) -> bool {
     let [l, t, r, b] = c.bbox;
     (r - l - c.size).abs() < 0.1 && b - t > c.size * 1.1
+}
+
+/// Drawings side by side, such as two package pin maps, stand apart by
+/// a blank gutter through their full height. Keep each its own picture.
+pub(super) fn columns(c: &Canvas, rect: Rect) -> Vec<Rect> {
+    let [l, t, r, b] = rect;
+    let mut items = c
+        .marks
+        .iter()
+        .copied()
+        .chain(c.pics.iter().map(|p| p.0))
+        .chain(
+            c.page
+                .cells
+                .iter()
+                .filter(|p| !p.text.trim().is_empty())
+                .map(|p| p.bbox),
+        )
+        .filter(|&p| inside(rect, p) && p[2] - p[0] < (r - l) * 0.6)
+        .collect::<Vec<_>>();
+    items.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let mut parts = Vec::<Rect>::new();
+    for p in items {
+        match parts.last_mut() {
+            Some(last) if p[0] <= last[2] + 36. => *last = union(*last, p),
+            _ => parts.push(p),
+        }
+    }
+    let tall = |p: &Rect| p[2] - p[0] >= 80. && p[3] - p[1] >= (b - t) * 0.6;
+    if parts.len() >= 2 && parts.len() <= 4 && parts.iter().all(tall) {
+        parts
+    } else {
+        vec![rect]
+    }
+}
+
+/// A larger label inside a drawing, such as a part name in its outline,
+/// has linework beside it on both sides. A heading has none.
+fn amid(c: &Canvas, p: &Cell, left: f32, right: f32) -> bool {
+    let [x, t, u, b] = p.bbox;
+    let beside = |m: &&Rect| {
+        m[1] < b && m[3] > t && m[2] - m[0] < (right - left) * 0.8 && m[0] >= left && m[2] <= right
+    };
+    c.marks.iter().filter(beside).any(|m| m[2] <= x + 1.)
+        && c.marks.iter().filter(beside).any(|m| m[0] >= u - 1.)
 }
 
 /// Largest blank band between two parts of one drawing above its caption.
@@ -248,7 +318,7 @@ pub(super) fn locate(c: &Canvas, cap: &Cell) -> Option<Rect> {
                 && (prose[k] && p.size >= cap.size * 0.85
                     || layout::captions::numbered(&p.text)
                     || layout::captions::table_note(c, p)
-                    || p.size > cap.size + 2. && !upright_label(p)
+                    || p.size > cap.size + 2. && !upright_label(p) && !amid(c, p, left, right)
                     || p.text.len() > 75)
                 && p.bbox[2] > left
                 && p.bbox[0] < right
@@ -416,8 +486,13 @@ pub(super) fn extract(
                 locate(c, cap)
             };
             if let Some(r) = rect {
-                regions.push((Some(cap), r));
-                c.regions.push(r);
+                let parts = columns(c, r);
+                let mid = (cap.bbox[0] + cap.bbox[2]) * 0.5;
+                let owner = parts.iter().position(|p| (p[0]..=p[2]).contains(&mid));
+                for (k, p) in parts.into_iter().enumerate() {
+                    regions.push((owner.is_none_or(|o| o == k).then_some(cap), p));
+                    c.regions.push(p);
+                }
             }
         }
     }

@@ -4,6 +4,17 @@
 
 ### Fixed
 
+- Default build: a part name set larger than the caption inside a
+  schematic, with wires on both sides, no longer cuts the drawing short
+  or loses it; only a heading without linework beside it bounds a
+  drawing above its caption.
+- Default build: drawings standing side by side with a blank gutter
+  through their full height, such as two package pin maps, become
+  separate pictures, and stacked titles over them stay in the crop.
+- Default build: the stacked rows of a timing diagram, drawn with square
+  edges only, join the waveform above them in one picture.
+- A reference such as "Figure 13)." at the start of a line is no longer
+  taken for a caption.
 - Figure captions set as a separate label run and number ("Figure" then
   "2-1.") and Chinese "图 N." captions are recognised, and a caption whose
   title follows on the same line is no longer treated as a bare label.

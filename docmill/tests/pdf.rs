@@ -544,3 +544,26 @@ fn continued_tables_keep_only_their_printed_rows() {
         assert_eq!(g.len(), 2, "{g:?}");
     }
 }
+
+// A part name set larger than the caption sits inside the schematic,
+// with wires on both sides. Only a heading with no linework beside it
+// bounds the drawing above its caption.
+#[cfg(not(feature = "full"))]
+#[test]
+fn large_part_label_stays_inside_its_schematic() {
+    let b = pdf(&[
+        "BT /F 14 Tf 20 470 Td (6 Peripheral Schematic) Tj ET 230 410 20 15 re S 240 360 m 240 410 l S 240 425 m 240 440 l S BT /D 7 Tf 255 415 Td (R1) Tj ET 60 300 120 100 re S 30 350 m 60 350 l S 180 350 m 300 350 l S 240 350 m 240 360 l S BT /F 14 Tf 105 345 Td (U1) Tj ET 100 260 m 100 300 l S 90 260 m 110 260 l S 30 350 m 30 270 l S BT /F 9 Tf 100 235 Td (Figure 6-1. Peripheral Schematic) Tj /F 10 Tf -80 -35 Td (- The pull-up resistor keeps the enable pin high at power-up on all modules.) Tj ET",
+    ]);
+    let d = parse("pdf", &b).unwrap();
+    let p = &d.pages[0];
+    let rects = p
+        .blocks
+        .iter()
+        .zip(&p.bounds)
+        .filter(|(b, _)| matches!(b, Block::Picture(_)))
+        .map(|(_, r)| *r)
+        .collect::<Vec<_>>();
+    assert_eq!(rects.len(), 1, "{:?}", p.blocks);
+    let [_, top, _, bottom] = rects[0];
+    assert!(top < 62. && bottom > 238. && bottom < 265., "{rects:?}");
+}

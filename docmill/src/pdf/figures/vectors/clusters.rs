@@ -114,6 +114,28 @@ fn labels(c: &Canvas, b: Rect, standalone: bool) -> Rect {
             rect = union(rect, cell.bbox)
         }
     }
+    // A stacked title over a pin map, one short line after another.
+    for _ in 0..3 {
+        let before = rect;
+        for (k, cell) in c.page.cells.iter().enumerate() {
+            let [x, y, u, z] = cell.bbox;
+            if !prose[k]
+                && !cell.text.trim().is_empty()
+                && !caption(cell)
+                && cell.text.chars().count() <= 35
+                && cell.size <= 10.
+                && x < rect[2]
+                && u > rect[0]
+                && (y - rect[3]).max(rect[1] - z) > 0.
+                && (y - rect[3]).max(rect[1] - z) <= cell.size.min(10.)
+            {
+                rect = union(rect, cell.bbox)
+            }
+        }
+        if rect == before {
+            break;
+        }
+    }
     rect
 }
 
@@ -159,6 +181,47 @@ fn annotated(c: &Canvas, marks: Vec<Rect>) -> Vec<Band> {
     out
 }
 
+/// Cells that rule out a band as part of a drawing: running text,
+/// captions and long notes.
+fn layout_words(c: &Canvas) -> Vec<Rect> {
+    let prose = prose(&c.page);
+    c.page
+        .cells
+        .iter()
+        .enumerate()
+        .filter(|&(k, p)| prose[k] || caption(p) || p.text.chars().count() > 50)
+        .map(|(_, p)| p.bbox)
+        .collect()
+}
+
+/// Stacked rows of a timing diagram are drawn with square edges only and
+/// separated by blank bands. Take in the aligned rows next to a drawing.
+fn extend(all: &[Band], proven: &[bool], i: usize, words: &[Rect]) -> Rect {
+    let mut rect = all[i].rect;
+    let joins = |rect: Rect, b: &Band| {
+        let [l, t, r, v] = b.rect;
+        let overlap = r.min(rect[2]) - l.max(rect[0]);
+        b.paths >= 3
+            && (t - rect[3]).max(rect[1] - v) < 26.
+            && overlap > 0.6 * (r - l).min(rect[2] - rect[0])
+            && r - l < 1.3 * (rect[2] - rect[0])
+            && !words.iter().any(|&w| inside(b.rect, w))
+    };
+    for b in all[i + 1..].iter().zip(&proven[i + 1..]) {
+        if *b.1 || !joins(rect, b.0) {
+            break;
+        }
+        rect = union(rect, b.0.rect);
+    }
+    for b in all[..i].iter().zip(&proven[..i]).rev() {
+        if *b.1 || !joins(rect, b.0) {
+            break;
+        }
+        rect = union(rect, b.0.rect);
+    }
+    rect
+}
+
 pub(super) fn find(c: &Canvas) -> Option<Regions> {
     let (w, h) = (c.page.width, c.page.height);
     if c.marks.len() < 6 || c.page.cells.len() > 5000 || c.marks.len() > 65000 {
@@ -173,11 +236,13 @@ pub(super) fn find(c: &Canvas) -> Option<Regions> {
         .take(2)
         .collect::<Vec<_>>();
     let mut prose = false;
-    for p in &c.page.cells {
+    let lines = running(&c.page);
+    for (k, p) in c.page.cells.iter().enumerate() {
         if p.bbox[1] < h * 0.08 || p.bbox[1] > h * 0.92 || caption(p) {
             continue;
         }
-        if p.text.chars().count() > 28 || p.bbox[2] - p.bbox[0] > 160. || p.size >= 13. {
+        if lines[k] || p.text.chars().count() > 28 || p.bbox[2] - p.bbox[0] > 160. || p.size >= 13.
+        {
             prose = true;
             break;
         }
@@ -198,11 +263,14 @@ pub(super) fn find(c: &Canvas) -> Option<Regions> {
         })
         .collect();
     let mut regions = Vec::<Rect>::new();
-    for band in annotated(c, marks) {
-        if !evidence(c, band) {
+    let all = annotated(c, marks);
+    let proven = all.iter().map(|&b| evidence(c, b)).collect::<Vec<_>>();
+    let words = layout_words(c);
+    for i in 0..all.len() {
+        if !proven[i] {
             continue;
         }
-        let r = band.rect;
+        let r = extend(&all, &proven, i, &words);
         if let Some(last) = regions.last_mut()
             && !prose
             && (last[0] - r[0]).abs() < 3.
@@ -246,7 +314,20 @@ pub(super) fn find(c: &Canvas) -> Option<Regions> {
                 return None;
             }
         }
-        result.push((cap, rect))
+        let parts = columns(c, rect);
+        if parts.len() > 1 {
+            let owner = cap.and_then(|i| {
+                let [x, _, u, _] = c.page.cells[i].bbox;
+                parts
+                    .iter()
+                    .position(|p| (p[0]..=p[2]).contains(&((x + u) * 0.5)))
+            });
+            for (k, p) in parts.into_iter().enumerate() {
+                result.push((cap.filter(|_| owner.is_none_or(|o| o == k)), p));
+            }
+        } else {
+            result.push((cap, rect))
+        }
     }
     Some(result)
 }
