@@ -425,6 +425,24 @@ fn numbered_caption(title: &str) -> bool {
     })
 }
 
+// The tallest horizontal band of `rect` that no table enters, when it is
+// at least half of the outline's height.
+fn clear_band(rect: Rect, tables: impl Iterator<Item = Rect>) -> Option<Rect> {
+    let mut cuts = tables
+        .map(|t| (t[1].max(rect[1]), t[3].min(rect[3])))
+        .collect::<Vec<_>>();
+    cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (mut top, mut best) = (rect[1], None::<(f32, f32)>);
+    for (a, b) in cuts.into_iter().chain([(rect[3], rect[3])]) {
+        if best.is_none_or(|(s, e)| a - top > e - s) {
+            best = Some((top, a));
+        }
+        top = top.max(b);
+    }
+    let (s, e) = best?;
+    (e - s >= 0.5 * (rect[3] - rect[1])).then_some([rect[0], s, rect[2], e])
+}
+
 pub(super) fn assemble(
     d: &mut Document,
     c: &mut Canvas,
@@ -560,10 +578,27 @@ pub(super) fn assemble(
         });
     }
     for &(_, rect) in extra {
-        if !visible.iter().any(|r| {
-            matches!(post::LABELS[r.label], Picture | Table | Index)
-                && (post::coverage(rect, r.rect) > 0.2 || post::coverage(r.rect, rect) > 0.2)
-        }) {
+        let claims = visible
+            .iter()
+            .filter(|r| {
+                matches!(post::LABELS[r.label], Picture | Table | Index)
+                    && (post::coverage(rect, r.rect) > 0.2 || post::coverage(r.rect, rect) > 0.2)
+            })
+            .collect::<Vec<_>>();
+        // A drawing sheet can hold its dimension tables inside the frame.
+        // Tables there do not claim the drawing: keep the tallest band of
+        // the outline clear of them.
+        let rect = if claims.is_empty() {
+            Some(rect)
+        } else if claims
+            .iter()
+            .all(|r| post::LABELS[r.label] != Picture && post::coverage(r.rect, rect) > 0.9)
+        {
+            clear_band(rect, claims.iter().map(|r| r.rect))
+        } else {
+            None
+        };
+        if let Some(rect) = rect {
             visible.push(heron::Region {
                 label: post::LABELS.iter().position(|&l| l == Picture).unwrap(),
                 score: 1.,
@@ -602,7 +637,8 @@ pub(super) fn assemble(
         }
     }
     visible.extend(notes);
-    let mut clusters = post::process(page, &visible);
+    let drawn = extra.iter().map(|e| e.1).collect::<Vec<_>>();
+    let mut clusters = post::process(page, &visible, &drawn);
     // Recover edge labels whose centres lie inside a detected picture
     // but whose estimated em boxes extend just beyond the crop.
     let mut absorbed = vec![false; clusters.len()];

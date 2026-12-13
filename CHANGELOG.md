@@ -7,6 +7,9 @@
 - A body line at the top of a page is no longer dropped as a running head
   when its words, set as separate runs, also occur at that height on
   other pages. This also keeps contents entries on contents pages.
+- Full build: a drawing that fills the page is kept when the page's own
+  linework frames it, and a drawing frame holding dimension tables still
+  yields the drawing.
 
 ## 0.3.0
 

@@ -83,17 +83,18 @@ fn arbitration() {
         height: 200.,
         ..Default::default()
     };
-    let out = process(
-        &page,
-        &[
-            r(6, 0.95, a),
-            r(6, 0.88, b),
-            r(8, 0.90, a),
-            r(6, 0.98, [0., 0., 199., 199.]),
-        ],
-    );
+    let found = [
+        r(6, 0.95, a),
+        r(6, 0.88, b),
+        r(8, 0.90, a),
+        r(6, 0.98, [0., 0., 199., 199.]),
+    ];
+    let out = process(&page, &found, &[]);
     assert_eq!(out.len(), 1);
     assert_eq!(out[0].label, Table);
+    // The page's own frame outlines the full-page picture: a drawing sheet.
+    let out = process(&page, &found, &[[2., 2., 197., 197.]]);
+    assert!(out.iter().any(|c| c.label == Picture && c.rect[2] > 190.));
     assert_eq!(LABELS[7].threshold(), 0.45);
 }
 fn merge(input: Vec<Cluster>, class: usize) -> Vec<Cluster> {
@@ -160,13 +161,22 @@ fn nest(c: &mut Cluster, children: Vec<Cluster>) {
     c.cells.dedup();
     c.children = children;
 }
-pub(super) fn process(page: &Page, detections: &[Region]) -> Vec<Cluster> {
+// A picture filling the page is normally a scan or a page rendered as one
+// image. Keep it when the page's own linework outlines the same drawing,
+// as on a full-page drawing sheet.
+pub(super) fn process(page: &Page, detections: &[Region], drawn: &[Rect]) -> Vec<Cluster> {
     let mut groups: [Vec<Cluster>; 4] = Default::default();
     for r in detections {
         let mut label = LABELS[r.label];
+        let sheet = || {
+            drawn.iter().any(|&d| {
+                let i = intersection(d, r.rect);
+                i > 0.8 * (area(d) + area(r.rect) - i)
+            })
+        };
         if r.score < label.threshold()
             || area(r.rect) <= 0.
-            || (label == Picture && area(r.rect) > 0.9 * page.width * page.height)
+            || (label == Picture && area(r.rect) > 0.9 * page.width * page.height && !sheet())
         {
             continue;
         }
