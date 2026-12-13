@@ -36,7 +36,7 @@ fn cache_preserves_original_and_exact_agent_export() {
     fs::remove_file(path).unwrap();
     drop(lib);
     let lib = Library::open(temp.file()).unwrap();
-    assert_eq!(lib.list().unwrap(), [info.clone()]);
+    assert_eq!(lib.list().unwrap(), std::slice::from_ref(&info));
     let opts = docmill::Options {
         compact_tables: true,
         page_markers: true,
@@ -267,7 +267,7 @@ fn engineering_queries_heading_path_and_filters_survive_reopening() {
             "35 uA",
             &SearchOptions {
                 kind: Some(Kind::Table),
-                ..default
+                ..Default::default()
             }
         )
         .unwrap()[0]
@@ -280,7 +280,7 @@ fn engineering_queries_heading_path_and_filters_survive_reopening() {
             "io_en",
             &SearchOptions {
                 limit: 0,
-                ..default
+                ..Default::default()
             }
         )
         .unwrap()
@@ -291,7 +291,7 @@ fn engineering_queries_heading_path_and_filters_survive_reopening() {
             "io_en",
             &SearchOptions {
                 pages: Some(0..=3),
-                ..default
+                ..Default::default()
             }
         )
         .is_err()

@@ -109,7 +109,7 @@ fn identifiers_remain_stable_across_many_inserts_and_deletes() {
         expected
     );
     for i in expected {
-        assert_eq!(reopened.markdown(i).unwrap(), format!("part CONTROL_{i}"));
+        assert_eq!(reopened.markdown(i).unwrap(), format!(r"part CONTROL\_{i}"));
     }
     let hits = reopened
         .search(
@@ -167,7 +167,7 @@ fn a_writer_and_many_readers_only_observe_whole_documents() {
                         let data = reader
                             .read(last.id, Read::Chunk(hits[0].chunk_id), 4096)
                             .unwrap();
-                        assert!(data.text.contains(&term));
+                        assert!(data.text.contains(&format!(r"SENTINEL\_{}", last.id)));
                         assert!(data.text.ends_with("complete"));
                     }
                     if previous == 20 {
