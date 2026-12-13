@@ -1,5 +1,7 @@
+mod labels;
 mod reading;
 use super::*;
+pub(crate) use labels::figure_labels;
 #[cfg(feature = "full")]
 pub(super) use learned::prepare;
 #[derive(Clone)]
@@ -8,9 +10,10 @@ struct Part {
     end: f32,
     y: f32,
     size: f32,
+    top: f32,
+    bottom: f32,
     bold: bool,
     mono: bool,
-
     t: String,
 }
 impl Part {
@@ -22,15 +25,39 @@ impl Part {
             end,
             y: (top + bottom) / 2.,
             size: c.size,
+            top,
+            bottom,
             mono: f.contains("mono") || f.contains("courier") || f.contains("consolas"),
             bold: f.contains("bold") || f.contains("black") || f.contains("heavy"),
-            t: c.text.clone(),
+            t: if c.text.is_ascii() {
+                c.text.clone()
+            } else {
+                text::symbols(&c.text)
+            },
         }
     }
+    fn script(&self, b: &Self) -> bool {
+        b.size < self.size * 0.92
+            && (b.y - self.y).abs() > self.size * 0.12
+            && (b.x - self.end).abs() < self.size * 0.22
+    }
     fn add(&mut self, b: &Self) {
-        if b.x - self.end > self.size * 0.14 && !self.t.ends_with(' ') && !b.t.starts_with(' ') {
+        if self.script(b) {
+            if b.y < self.y
+                && self.t.ends_with(|c: char| c.is_ascii_digit())
+                && b.t.chars().all(|c| c.is_ascii_digit())
+                && !b.t.is_empty()
+            {
+                self.t.push('^');
+            }
+        } else if b.x - self.end > self.size.max(b.size) * 0.14
+            && !self.t.ends_with(' ')
+            && !b.t.starts_with(' ')
+        {
             self.t.push(' ')
         }
+        self.top = self.top.min(b.top);
+        self.bottom = self.bottom.max(b.bottom);
         self.bold &= b.bold;
         self.mono &= b.mono;
 
@@ -41,7 +68,6 @@ impl Part {
 }
 fn sanitize(t: &str) -> String {
     words(t)
-        .replace(['–', '—', '−'], "-")
         .replace('ﬁ', "fi")
         .replace('ﬂ', "fl")
         .replace('ﬀ', "ff")
@@ -57,20 +83,43 @@ fn join(s: &mut String, t: &str) {
         && t.starts_with(char::is_alphabetic)
     {
         s.pop();
-    } else if !s.is_empty() {
+    } else if !s.is_empty() && !last.ends_with(['-', '/']) {
         s.push(' ')
     }
     s.push_str(t);
 }
-fn lines(mut parts: Vec<Part>) -> Vec<Vec<Part>> {
+fn lines(parts: Vec<Part>) -> Vec<Vec<Part>> {
+    // When the text stream paints a script immediately after its base,
+    // attach it before rows in adjacent columns compete for tiny runs.
+    let mut attached: Vec<Part> = Vec::with_capacity(parts.len());
+    for p in parts {
+        if let Some(prev) = attached.last_mut()
+            && prev.script(&p)
+            && (p.y - prev.y).abs() < prev.size * 0.65
+            && !prev.t.ends_with(char::is_whitespace)
+            && !p.t.starts_with(char::is_whitespace)
+        {
+            prev.add(&p);
+        } else {
+            attached.push(p);
+        }
+    }
+    let mut parts = attached;
     parts.sort_by(|a, b| a.y.total_cmp(&b.y));
     let mut rows: Vec<Vec<Part>> = vec![];
+    // A raised footnote or a fraction can be the first run encountered.
+    // Track the main type size and centre rather than its small neighbour.
+    let mut anchor = (0., 0.);
     for p in parts {
         if let Some(r) = rows.last_mut()
-            && (p.y - r[0].y).abs() < p.size.max(r[0].size) * 0.48
+            && (p.y - anchor.0).abs() < p.size.max(anchor.1) * 0.52
         {
+            if p.size > anchor.1 {
+                anchor = (p.y, p.size);
+            }
             r.push(p)
         } else {
+            anchor = (p.y, p.size);
             rows.push(vec![p])
         }
     }
@@ -497,7 +546,7 @@ fn order(rows: Vec<Vec<Part>>, width: f32, height: f32, rules: &[[f32; 4]]) -> V
 }
 fn marker(t: &str) -> Option<(&str, &str)> {
     let (first, rest) = t.split_once(' ')?;
-    if matches!(first, "-" | "•" | "▪" | "◦" | "●" | "‣" | "·") {
+    if matches!(first, "-" | "•" | "–" | "▪" | "◦" | "●" | "‣" | "·") {
         return Some(("-", rest));
     }
     if first.len() < 6
@@ -755,6 +804,8 @@ mod grid_tests {
             end: x + 8.,
             y,
             size: 8.,
+            top: y - 4.,
+            bottom: y + 4.,
             bold: false,
             mono: false,
 

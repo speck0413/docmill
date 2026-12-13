@@ -1,8 +1,54 @@
 use super::*;
+use hayro_cmap::{BfString, CMap};
 use lopdf::Encoding;
+use skrifa::{
+    FontRef, GlyphId, MetadataProvider,
+    instance::{LocationRef, Size},
+};
+use std::collections::HashSet;
+const SUPERSCRIPT: [char; 10] = ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'];
+
+// A PDF can give a raised glyph and a baseline digit the same ToUnicode
+// value, at the same font size and baseline. Check the ink in the embedded
+// TrueType subset, only for fonts where a CID really is the glyph index.
+fn raised_digits(
+    doc: &Pdf,
+    metrics: &Dict,
+    cmap: &CMap,
+    widths: &HashMap<u32, f32>,
+) -> Option<HashSet<u32>> {
+    if name_of(metrics) != b"CIDFontType2"
+        || get(doc, metrics, b"CIDToGIDMap").is_some_and(|o| o.as_name().ok() != Some(b"Identity"))
+    {
+        return None;
+    }
+    let font = get(doc, metrics, b"FontDescriptor")?.as_dict().ok()?;
+    let bytes = get(doc, font, b"FontFile2")?
+        .as_stream()
+        .ok()?
+        .get_plain_content_with_limit(16 << 20)
+        .ok()?;
+    let face = FontRef::new(&bytes).ok()?;
+    let glyphs = face.glyph_metrics(Size::new(1.), LocationRef::default());
+    let mut raised = HashSet::new();
+    let mut normal = false;
+    for &id in widths.keys() {
+        if matches!(cmap.lookup_bf_string(id), Some(BfString::Char('0'..='9')))
+            && let Some(b) = glyphs.bounds(GlyphId::new(id))
+        {
+            normal |= b.y_min < 0.1 && b.y_max > 0.55;
+            if b.y_min > 0.2 && b.y_max > 0.55 && b.y_max - b.y_min < 0.55 {
+                raised.insert(id);
+            }
+        }
+    }
+    normal.then_some(raised)
+}
+
 pub(super) struct Font<'a> {
     pub name: String,
-    cmap: Option<Encoding<'a>>,
+    cmap: Option<CMap>,
+    raised: HashSet<u32>,
     base: Option<Encoding<'a>>,
     cid: bool,
     widths: HashMap<u32, f32>,
@@ -13,18 +59,14 @@ impl<'a> Font<'a> {
         let name = String::from_utf8_lossy(name(f, b"BaseFont")).into_owned();
         let cid = name_of(f) == b"Type0";
         // A ToUnicode map overrides the font's glyph encoding, including WinAnsi.
-        let cmap = if f.has(b"ToUnicode") {
-            let mut tmp = f.clone();
-            tmp.remove(b"Encoding");
-            tmp.set("Type", "Font");
-            match tmp.get_font_encoding_with_limit(doc, 16 << 20) {
-                Ok(Encoding::UnicodeMapEncoding(m)) => Some(Encoding::UnicodeMapEncoding(m)),
-                _ => None,
-            }
-        } else {
-            None
-        };
-        let base = if cid {
+        // Read the forward map directly. Adjacent bfchar entries can map to
+        // identical surrogate pairs. Coalescing them as a range increments
+        // the second character, and expanding a range can exhaust memory.
+        let cmap = get(doc, f, b"ToUnicode")
+            .and_then(|o| o.as_stream().ok())
+            .and_then(|st| st.get_plain_content_with_limit(16 << 20).ok())
+            .and_then(|b| CMap::parse(&b, |_| None));
+        let base = if cid || (!f.has(b"Encoding") && f.has(b"ToUnicode")) {
             None
         } else {
             f.get_font_encoding_with_limit(doc, 16 << 20).ok()
@@ -64,8 +106,13 @@ impl<'a> Font<'a> {
                 }
             }
         }
+        let raised = cmap
+            .as_ref()
+            .and_then(|m| raised_digits(doc, metrics, m, &widths))
+            .unwrap_or_default();
         Self {
             name,
+            raised,
             cmap,
             base,
             cid,
@@ -76,15 +123,28 @@ impl<'a> Font<'a> {
     pub fn glyph(&self, b: &[u8]) -> (usize, String, f32) {
         let mut n = if self.cid { 2.min(b.len()) } else { 1 };
         let mut mapped = None;
-        if let Some(Encoding::UnicodeMapEncoding(m)) = &self.cmap {
+        if let Some(m) = &self.cmap {
             let mut key = 0;
             for (i, &c) in b.iter().take(4).enumerate() {
                 key = (key << 8) + u32::from(c);
-                if let Some(s) = m.get(key, (i + 1) as u8) {
-                    n = i + 1;
-                    mapped = Some(String::from_utf16_lossy(&s));
-                    break;
+                let len = (i + 1) as u8;
+                let ranges = m.codespace_ranges();
+                if !(ranges.is_empty() && i + 1 == n
+                    || ranges
+                        .iter()
+                        .any(|r| r.byte_len() == len && (r.low()..=r.high()).contains(&key)))
+                {
+                    continue;
                 }
+                n = i + 1;
+                mapped = m.lookup_bf_string(key).map(|s| match s {
+                    BfString::String(s) => s,
+                    BfString::Char(c @ '0'..='9') if self.raised.contains(&key) => {
+                        SUPERSCRIPT[c as usize - '0' as usize].to_string()
+                    }
+                    BfString::Char(c) => c.to_string(),
+                });
+                break;
             }
         }
         let bytes = &b[..n];

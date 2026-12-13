@@ -16,13 +16,15 @@ Direct uses
 * scraper and ego-tree provide HTML parsing and traversal. pulldown-cmark parses
   Markdown in the library and in the evaluator.
 * fax handles Group 4 scans. image decodes raster formats and writes PNG. base64 reads inline data URLs.
-* unicode-normalization provides NFKC for the evaluator.
+* unicode-normalization decodes styled mathematical letters and provides NFKC for the evaluator.
 * serde_json represents DoclingDocument nodes and reads reference metadata.
 * sha2 hashes inputs and raw image pixels.
 
 * hayro renders PDFs with vello_cpu, including vector paths, embedded
   bitmaps and glyphs. hayro-font includes PDFium/Foxit fonts and hayro-cmap
   includes Adobe CMaps under BSD-style terms reproduced in NOTICE. The
+  PDF reader uses hayro-cmap for ToUnicode and skrifa for embedded
+  TrueType glyph bounds. The
   interpreter's compact ICC profiles are CC0-1.0.
 * full enables candle-core and candle-nn for CPU tensors, layer normalization,
   activations and attention. gemm enables runtime dispatch for x86-v4 in

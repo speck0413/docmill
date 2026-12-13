@@ -126,6 +126,41 @@ impl<'a> Writer<'a> {
     fn resolve(&self, r: &V) -> Option<&'a V> {
         self.doc.pointer(string(&r["$ref"]).strip_prefix('#')?)
     }
+    fn labels(&self, pic: &V) -> Vec<Vec<&'a str>> {
+        let mut labels = array(&pic["children"])
+            .iter()
+            .filter_map(|r| self.resolve(r))
+            .filter(|v| v["label"] == "text" && v["content_layer"] != "furniture")
+            .map(|v| string(&v["text"]));
+        array(&pic["meta"]["docmill__label_rows"])
+            .iter()
+            .map(|n| labels.by_ref().take(index(n)).collect::<Vec<_>>())
+            .filter(|r| !r.is_empty())
+            .collect()
+    }
+
+    fn picture(&self, pic: &V) -> String {
+        let uri = string(&pic["image"]["uri"]);
+        let mut output=match self.mode {
+            _ if self.plain=>String::new(),
+            ImageMode::Embedded if uri.is_empty()=>"<!-- 🖼️❌ Image not available. Please use `PdfPipelineOptions(generate_picture_images=True)` -->".into(),
+            ImageMode::Referenced if !uri.is_empty()&&!uri.starts_with("data:")=>format!("![Image]({})",image_path(uri)),
+            ImageMode::Embedded if uri.starts_with("data:")=>format!("![Image]({uri})"),
+            _=>"<!-- image -->".into()
+        };
+        for (i, row) in self.labels(pic).into_iter().enumerate() {
+            if self.plain {
+                if i > 0 {
+                    output.push('\n')
+                }
+                output.push_str(&row.join(" · "));
+            } else {
+                output.push_str(if i == 0 { "\n\n> " } else { "  \n> " });
+                output.push_str(&escape(&row.join(" · ")));
+            }
+        }
+        output
+    }
     fn grid(&mut self, data: &V, depth: usize) -> String {
         let (h, w) = (index(&data["num_rows"]), index(&data["num_cols"]));
         if w == 0 || h == 0 || h.saturating_mul(w) > 5_000_000 {
@@ -236,14 +271,7 @@ impl<'a> Writer<'a> {
             }
             "picture" => {
                 children = &[];
-                let uri = string(&n["image"]["uri"]);
-                match self.mode {
- _ if self.plain=>String::new(),
- ImageMode::Embedded if uri.is_empty()=>"<!-- 🖼️❌ Image not available. Please use `PdfPipelineOptions(generate_picture_images=True)` -->".into(),
- ImageMode::Referenced if !uri.is_empty()&&!uri.starts_with("data:")=>format!("![Image]({})",image_path(uri)),
- ImageMode::Embedded if uri.starts_with("data:")=>format!("![Image]({uri})"),
- _=>"<!-- image -->".into()
- }
+                self.picture(n)
             }
             "code" if !self.plain => decorate(
                 code(

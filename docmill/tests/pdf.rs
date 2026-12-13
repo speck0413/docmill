@@ -307,6 +307,7 @@ fn script_spacing_and_page_provenance() {
         &bytes,
         docmill::Options {
             docling_spacing: true,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -323,4 +324,31 @@ fn unicode_minus_is_distinct_from_hyphen() {
     let d = parse("pdf", &b).unwrap();
     assert!(d.to_markdown().contains("−40 °C"), "{}", d.to_markdown());
     assert!(d.to_text().contains("−40 °C"));
+}
+
+#[test]
+fn strict_removes_picture_text_but_keeps_the_caption() {
+    let bytes = pdf(&[
+        "50 250 180 90 re S 55 255 m 220 330 l S BT /F 12 Tf 85 280 Td (A) Tj /F 7 Tf -3 Ts (6) Tj /F 12 Tf 0 Ts 0 -55 Td (Figure 1. Signals) Tj ET",
+    ]);
+    let doc = docmill::parse("pdf", &bytes).unwrap();
+    let model = doc.model(docmill::ImageMode::Placeholder);
+    let pic = &model.0["pictures"][0];
+    assert_eq!(pic["children"].as_array().unwrap().len(), 2);
+    assert!(doc.to_markdown().contains("<!-- image -->\n\n> A6"));
+    assert!(doc.to_text().contains("A6"));
+    let strict = docmill::parse_with_options(
+        "pdf",
+        &bytes,
+        docmill::Options {
+            strict_docling: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let graph = strict.model(docmill::ImageMode::Placeholder);
+    let p = &graph.0["pictures"][0];
+    assert_eq!(p["children"], p["captions"]);
+    assert_eq!(strict.to_markdown(), "Figure 1. Signals\n\n<!-- image -->");
+    assert!(strict.pages[0].cells.iter().any(|c| c.text == "6"));
 }

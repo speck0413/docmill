@@ -2,7 +2,7 @@ use anyhow::{Context, Result, bail};
 use docmill::{ImageMode, Output};
 use std::{env, fs, path::Path};
 mod eval;
-const HELP: &str = "usage: docmill convert <file> [--to md|json|text] [--compact-tables] [--page-markers] [--from docling-json] [--pdf-spacing native|docling] [--image-export-mode placeholder|referenced|embedded] [-o <dir>] | docmill eval <REFERENCE> [-o EVAL.md]";
+const HELP: &str = "usage: docmill convert <file> [--to md|json|text] [--strict-docling] [--compact-tables] [--page-markers] [--from docling-json] [--pdf-spacing native|docling] [--image-export-mode placeholder|referenced|embedded] [-o <dir>] | docmill eval <REFERENCE> [-o EVAL.md]";
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match &args[..] {
@@ -15,6 +15,10 @@ fn main() -> Result<()> {
             let mut md = docmill::MarkdownOptions::default();
             let mut args = options.iter();
             while let Some(flag) = args.next() {
+                if flag == "--strict-docling" {
+                    settings.strict_docling = true;
+                    continue;
+                }
                 if flag == "--compact-tables" {
                     md.compact_tables = true;
                     continue;

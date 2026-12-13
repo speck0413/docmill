@@ -6,10 +6,12 @@ mod font;
 #[cfg(feature = "full")]
 mod heron;
 mod layout;
+pub(crate) use layout::figure_labels;
 #[cfg(feature = "full")]
 mod post;
 #[cfg(feature = "full")]
 mod tableformer;
+mod text;
 use font::Font;
 fn get<'a>(d: &'a Pdf, r: &'a Dict, k: &[u8]) -> Option<&'a Obj> {
     r.get_deref(k, d).ok()
@@ -572,6 +574,17 @@ pub fn read(out: &mut Document, data: &[u8], options: crate::Options) -> Result<
             }
         }
     }
+    let mut originals = vec![];
+    for (i, c) in canvases.iter_mut().enumerate() {
+        if c.page
+            .cells
+            .iter()
+            .any(|c| c.font.to_ascii_lowercase().contains("math"))
+        {
+            originals.push((i, c.page.cells.clone()));
+            text::fractions(&mut c.page.cells, &c.rules);
+        }
+    }
     let pdf = RenderPdf::new(data.to_vec()).ok();
     #[cfg(feature = "full")]
     if let Some(pdf) = &pdf {
@@ -581,6 +594,9 @@ pub fn read(out: &mut Document, data: &[u8], options: crate::Options) -> Result<
             .push("layout unavailable: cannot open page renderer".into());
     }
     layout::assemble(out, canvases, pdf.as_ref());
+    for (n, cells) in originals {
+        out.pages[n].cells = cells;
+    }
     for (n, i, t) in restore {
         out.pages[n].cells[i].text = t
     }

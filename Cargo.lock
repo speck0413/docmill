@@ -419,6 +419,7 @@ dependencies = [
  "fax",
  "gemm",
  "hayro",
+ "hayro-cmap",
  "image",
  "lopdf",
  "pulldown-cmark",
@@ -427,6 +428,8 @@ dependencies = [
  "scraper",
  "serde_json",
  "sha2",
+ "skrifa 0.50.0",
+ "unicode-normalization",
  "zip 2.6.1",
 ]
 

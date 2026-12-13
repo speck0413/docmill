@@ -24,6 +24,7 @@ pub struct Document {
     kind: String,
     filename: String,
     hash: u64,
+    strict_docling: bool,
 }
 #[derive(Default, Debug)]
 pub struct Page {
@@ -93,6 +94,8 @@ pub enum Block {
 pub struct Options {
     /// In PDF, separate small raised numeric runs from surrounding words.
     pub docling_spacing: bool,
+    /// Omit extracted figure labels from exports, as in Docling Markdown.
+    pub strict_docling: bool,
 }
 pub fn convert(path: impl AsRef<Path>) -> Result<Document> {
     convert_with_options(path, Options::default())
@@ -122,6 +125,7 @@ fn load(ext: &str, data: &[u8], path: Option<&Path>, options: Options) -> Result
         .to_string();
     let mut d = Document {
         name,
+        strict_docling: options.strict_docling,
         ..Default::default()
     };
     let kind = ext.trim_start_matches('.').to_ascii_lowercase();

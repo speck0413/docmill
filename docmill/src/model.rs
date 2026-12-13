@@ -355,21 +355,21 @@ impl DoclingDocument {
                         .unwrap()
                         .insert(0, json!({"$ref":c}));
                 }
-                if doc.kind == "pdf"
-                    && matches!(b, Block::Picture(_))
-                    && let Some([l, t, r, b]) = page.bounds.get(idx).copied()
+                if !doc.strict_docling
+                    && doc.kind == "pdf"
+                    && matches!(b, Block::Picture(_) | Block::MissingPicture)
+                    && let Some(rect) = page.bounds.get(idx).copied()
                 {
-                    for c in &page.cells {
-                        let [x, y, u, v] = c.bbox;
-                        if !c.text.trim().is_empty()
-                            && (l..=r).contains(&((x + u) * 0.5))
-                            && (t..=b).contains(&((y + v) * 0.5))
-                        {
-                            let mut child = text_item("text", c.text.trim());
-                            child["prov"] =
-                                provenance(page, c.bbox, c.text.trim().chars().count(), true);
-                            self.push(&path, "texts", child);
-                        }
+                    let rows = pdf::figure_labels(page, rect);
+                    if !rows.is_empty() {
+                        // Docling permits namespaced custom metadata. Row lengths
+                        // index the ordinary TextItem children, never the caption.
+                        self.0.pointer_mut(&path[1..]).unwrap()["meta"] = json!({"docmill__label_rows":rows.iter().map(Vec::len).collect::<Vec<_>>()});
+                    }
+                    for (name, bounds) in rows.into_iter().flatten() {
+                        let mut child = text_item("text", &name);
+                        child["prov"] = provenance(page, bounds, name.chars().count(), true);
+                        self.push(&path, "texts", child);
                     }
                 }
             } else if matches!(b, Block::Footnote(_)) {
