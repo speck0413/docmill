@@ -1,0 +1,10 @@
+{
+ "packages": {
+  "docling": "2.157.0",
+  "docling-core": "2.110.0",
+  "docling-ibm-models": "4.0.5",
+  "docling-parse": "7.29.0",
+  "torch": "2.15.0+cpu"
+ },
+ "options": "do_ocr=False, table=ACCURATE, images_scale=2.0, generate_picture_images=True, CPU"
+}
