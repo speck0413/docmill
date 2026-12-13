@@ -76,6 +76,28 @@ fn lib_commands_support_agents_and_json() {
             .unwrap()
             .starts_with("p1 ")
     );
+    fs::write(
+        dir.join("too-wide.csv"),
+        format!("field\n{}\n", "w".repeat(70_000)),
+    )
+    .unwrap();
+    // The converter may reject this width. Even an intercepted unwind
+    // must leave a single machine-readable result on the appropriate stream.
+    let wide = Command::new(env!("CARGO_BIN_EXE_docmill"))
+        .current_dir(&dir)
+        .args(["lib", "wide.dml", "add", "too-wide.csv", "--json"])
+        .output()
+        .unwrap();
+    if wide.status.success() {
+        assert_eq!(
+            serde_json::from_slice::<Value>(&wide.stdout).unwrap()["id"],
+            1
+        );
+        assert!(wide.stderr.is_empty());
+    } else {
+        assert!(wide.stdout.is_empty());
+        assert!(serde_json::from_slice::<Value>(&wide.stderr).unwrap()["error"].is_string());
+    }
     for args in [
         &["read", "1", "--lines", "2-1", "--json"][..],
         &["read", "1", "--figure", "0", "--json"],

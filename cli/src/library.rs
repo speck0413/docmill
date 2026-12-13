@@ -27,12 +27,24 @@ or base64 in JSON. With -o it creates a new file. Removal is logical.
 
 pub fn run(os: &[OsString]) -> Result<()> {
     let json = os.iter().any(|s| s == "--json");
-    let result = dispatch(os, json);
-    if json && let Err(e) = result {
-        eprintln!("{}", json!({"error":format!("{e:#}")}));
-        std::process::exit(1);
+    if !json {
+        return dispatch(os, false);
     }
-    result
+
+    // A decoder may catch its own unwind. Do not mix the default Rust
+    // diagnostic with a JSON error. This hook belongs to this single-command
+    // executable only. Library callers keep their own panic handling.
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let result = std::panic::catch_unwind(|| dispatch(os, true));
+    std::panic::set_hook(hook);
+    let message = match result {
+        Ok(Ok(())) => return Ok(()),
+        Ok(Err(e)) => format!("{e:#}"),
+        Err(_) => "unexpected library command failure".to_owned(),
+    };
+    eprintln!("{}", json!({"error":message}));
+    std::process::exit(1);
 }
 
 fn dispatch(os: &[OsString], json: bool) -> Result<()> {
