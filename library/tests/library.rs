@@ -514,7 +514,11 @@ fn figure_captions_and_labels_are_searchable_with_empty_pages_preserved() {
     let d = lib.add_bytes(&bytes, "circuit.pdf", &opts).unwrap();
     assert_eq!(*calls.lock().unwrap(), [(1, 3), (2, 3), (3, 3)]);
     assert_eq!(d.pages, 3);
-    assert!(lib.read(d.id, Read::Page(2), 1).unwrap().text.is_empty());
+    // A page without text is kept and says so instead of reading as empty.
+    assert_eq!(
+        lib.read(d.id, Read::Page(2), 64).unwrap().text,
+        "<!-- page: 2 -->\n\n[Page 2 has no text layer]"
+    );
     assert!(
         lib.read(d.id, Read::Page(3), 512)
             .unwrap()
