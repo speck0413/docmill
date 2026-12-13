@@ -16,7 +16,7 @@ references into typed collections of items. Provenance connects an item to
 page, box and character span. Start with ordered pages and typed blocks,
 list depth, table grids, asset indices, captions and PDF source cells with
 font and top-left boxes in points. Keep raw cells even when layout suppresses
-furniture. Phase one flattens spans and inline styling for Markdown. Add stable
+furniture. Markdown flattens spans and inline styling for Markdown. Add stable
 item IDs, source ranges, cross-page references and independent rich cell
 children before supporting other serializers or docrag chunking.
 
@@ -95,32 +95,47 @@ No page detector is needed. Port the following backend/ paths.
    script position are separate refinements. Code/formula recognition,
    picture classification and descriptions are optional enrichments.
 
-## Later phases and packaging choices
+## Round 2 implementation
 
-Phase 1 delivers the offline workspace, heuristics, generated tests and
-per-file evaluation. Phase 2 should validate glyph boxes and raster output
-on generated rotated, multilingual and vector pages, add annotated region
-tests and compare layout with and without learned boxes. Phase 3 compares
-table structure and OCR, then optimizes streaming, chunk provenance and
-cross-target release builds. Keep a model-free baseline throughout.
+The default build uses the geometry pipeline with Hayro rendering on demand
+for composite figures. In the full build, the library embeds the verified
+Heron checkpoint. The detector sees a one-pixel-per-point page before
+resizing to 640 × 640. The picture exporter renders separately at two pixels
+per point. The network uses CPU FP32 tensors, folded batch normalization,
+three feature scales, a hybrid encoder, 300 proposals and six decoder layers.
+See pdf/heron.rs for inference, pdf/post.rs for region arbitration and
+pdf/layout/learned.rs for the handoff to text and table extraction.
 
-Use optional candle-core and candle-nn CPU tensors without native BLAS, CUDA
-or Metal. Audit the resolved feature tree again before enabling them.
-Heron (Apache-2.0, about 172 MB safetensors) needs RGB bilinear resize to
-640 square and division by 255 without mean subtraction per preprocessor_config.
-Port the ResNet stages, hybrid encoder, six RT-DETRv2 decoder layers including
-multiscale deformable sampling in Rust, class scoring and box rescaling.
-TableFormer (CDLA-Permissive-2.0, about 145–213 MB depending on variant)
-needs a compatible tensor export, 448 square normalized crops per tm_config,
-ResNet18, transformer tag decoding and box heads, OTSL span reconstruction
-and token matching. Validate intermediate tensors against upstream before
-judging Markdown. Weights are absent this round.
+The binding shipping choices are a model-free default and a self-contained
+full executable. DOCMILL_MODELS is only a build input for the latter.
+Retain the geometric extractor as an independent baseline and fallback.
 
-Compare no weights, layout alone and both (roughly 317–385 MB additional
-full weight storage). Embedding with include_bytes keeps a single artifact.
-Versioned local files allow independent updates and optional loading, with
-hash and license checks and no runtime fetching. Half precision or 8-bit
-storage could roughly halve or quarter FP32 tensor bytes where supported,
-with CPU conversion/memory costs and possible losses on small text and tight
-cells. Choose only after measuring peak memory, latency, detection recall,
-reading order and cell agreement on both target architectures.
+## Next phase — TableFormer
+
+1. Freeze reference tests on generated tables with header spans, partial
+   borders, empty cells, rotated pages, multiple adjacent tables and numeric
+   values with signs. Record both predicted layout boxes and manually checked
+   boxes to separate localization and structure errors.
+2. Inspect the fast and accurate tensor inventories and tm_config.json.
+   Validate the selected safetensors hash in build.rs like Heron and include
+   only the chosen variant under full. Keep CDLA-Permissive-2.0 and the
+   original attribution with that build. Start with fast for CPU profiling.
+3. Follow docling_ibm_models/tableformer/data_management/tf_predictor.py.
+   Transform the selected table into the render coordinate system, crop it,
+   resize RGB to 448 square without preserving aspect ratio and use the
+   supplied per-channel mean and standard deviation. Preserve the inverse
+   transform for word matching.
+4. Port models/table04_rs/tablemodel04_rs.py in Candle. Test the ResNet18
+   output and 28 × 28 features first, then the encoder, autoregressive tag
+   decoder with its start/end IDs, attention masks, decoding limits and
+   cell box/class heads. Check intermediate tensors and generated tag
+   sequences against the upstream implementation on identical synthetic RGB.
+5. Reconstruct rows, column spans and row spans using otsl.py. Port
+   tf_cell_matcher.py and the matching postprocessor, including overlap
+   thresholds and handling of split/empty cells. Assign native tokens once.
+   Keep structured spans internally and flatten at the Markdown boundary.
+   Fall back to geometry on invalid structure or failed token coverage.
+6. Compare both variants on per-page ordered table counts, cell values,
+   coordinate and span agreement, time per table, peak memory and added
+   bytes on both static targets. Inspect failures on held-out documents
+   before selecting a release checkpoint. OCR remains a separate stage.
