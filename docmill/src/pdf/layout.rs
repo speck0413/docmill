@@ -1,4 +1,5 @@
 pub(super) mod captions;
+mod contents;
 mod continuations;
 mod equations;
 mod labels;
@@ -150,6 +151,7 @@ fn lines(parts: Vec<Part>) -> Vec<Vec<Part>> {
     for r in &mut rows {
         r.sort_by(|a, b| a.x.total_cmp(&b.x));
         r.dedup_by(|a, b| (a.x - b.x).abs() < 0.5 && a.t == b.t);
+        contents::typography(r);
     }
     rows
 }
@@ -290,7 +292,20 @@ fn flow(rows: Vec<Vec<Part>>, base: f32, out: &mut Vec<Block>, bounds: &mut Vec<
             }
             end = i + 1;
         }
-        if row.len() >= 2 && row.len() < 32 && !row[0].t.starts_with('•') {
+        if contents::entry(row) {
+            out.push(Block::Text(flatten(row).t));
+            bounds.push(extent(&rows[i..end]));
+            prev = None;
+            i = end;
+            continue;
+        }
+        let enumerated = |row: &[Part]| {
+            row[0]
+                .t
+                .strip_suffix(['.', ')'])
+                .is_some_and(|v| v.parse::<u16>().is_ok())
+        };
+        if row.len() >= 2 && row.len() < 32 && !row[0].t.starts_with('•') && !enumerated(row) {
             while end < rows.len()
                 && rows[end].len() == row.len()
                 && rows[end][0].y > rows[end - 1][0].y
@@ -497,7 +512,7 @@ fn banded(
             band.push(r)
         }
         flow(
-            order(band, page.width, page.height, rules),
+            contents::order(band, page.width, page.height, rules),
             base,
             &mut page.blocks,
             &mut page.bounds,
@@ -506,7 +521,7 @@ fn banded(
         page.blocks.push(b)
     }
     flow(
-        order(rows.collect(), page.width, page.height, rules),
+        contents::order(rows.collect(), page.width, page.height, rules),
         base,
         &mut page.blocks,
         &mut page.bounds,

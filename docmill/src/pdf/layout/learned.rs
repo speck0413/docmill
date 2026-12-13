@@ -332,7 +332,7 @@ fn numbered_caption(title: &str) -> bool {
 }
 
 pub(super) fn assemble(d: &mut Document, c: &mut Canvas, pdf: &RenderPdf, base: f32) -> bool {
-    if c.detected.is_empty() {
+    if c.detected.is_empty() || contents::detected(&c.page) {
         return false;
     }
     let page = &c.page;

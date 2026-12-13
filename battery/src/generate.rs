@@ -352,14 +352,26 @@ fn contents(p: &mut Plate, r: &mut Rng) {
         p.text("H", 10., x + 18., y, &item[..1]);
         p.text("H", 10., x + r.range(23.5, 25.3), y, &item[1..]);
         let n = (3 + i * 5 + r.int(4)).to_string();
-        if i % 2 == 0 {
-            p.text("H", 10., x + 104., y, "............................");
+        if i == 9 {
+            p.text("H", 10., x + 104., y, "and");
+            p.text(
+                "H",
+                8.,
+                x + 24.,
+                y + 9.,
+                &format!("limits......................{n}"),
+            );
+            p.case.must.push(format!("{item} and limits"));
         } else {
-            for j in 0..20 {
-                p.text("H", 10., x + 104. + 5. * j as f32, y, ".");
+            if i % 2 == 0 {
+                p.text("H", 10., x + 104., y, "............................");
+            } else {
+                for j in 0..20 {
+                    p.text("H", 10., x + 104. + 5. * j as f32, y, ".");
+                }
             }
+            p.text("H", 10., x + 222., y, &n);
         }
-        p.text("H", 10., x + 222., y, &n);
         p.case.separate.push(item.to_string());
         p.word(item);
     }
