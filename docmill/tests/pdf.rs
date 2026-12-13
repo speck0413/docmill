@@ -435,3 +435,29 @@ fn reject_encrypted_pdf() {
         );
     }
 }
+
+#[test]
+fn matching_rails_carry_headings_but_never_replace_new_ones() {
+    let start = "20 15 350 60 re 125 15 m 125 75 l 20 55 m 370 55 l 20 35 m 370 35 l S BT /F 10 Tf 25 60 Td (Device) Tj 107 0 Td (Setting) Tj /D 10 Tf -107 -20 Td (Red) Tj 107 0 Td (Slow) Tj -107 -20 Td (Blue) Tj 107 0 Td (Fast) Tj ET";
+    let rest = "20 410 350 40 re 125 410 m 125 450 l 20 430 m 370 430 l S BT /D 10 Tf 25 437 Td (Green) Tj 107 0 Td (Low) Tj /D 10 Tf -107 -20 Td (Brown) Tj 107 0 Td (High) Tj ET";
+    for (page, carry) in [
+        (rest.to_string(), true),
+        (rest.replacen("/D", "/F", 1), false),
+        (rest.replace("125", "105"), false),
+    ] {
+        let doc = parse("pdf", &pdf(&[start, &page])).unwrap();
+        let g = doc.pages[1]
+            .blocks
+            .iter()
+            .find_map(|b| {
+                if let Block::Table(g) = b {
+                    Some(g)
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+        assert_eq!(g[0][0] == "Device", carry, "{g:?}");
+        assert_eq!(g.len(), 2 + usize::from(carry));
+    }
+}

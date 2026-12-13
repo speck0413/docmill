@@ -123,7 +123,24 @@ fn resource<'a>(d: &'a Pdf, r: &'a Dict, kind: &[u8], id: &Obj) -> Option<&'a Ob
     get(d, get(d, r, kind)?.as_dict().ok()?, id.as_name().ok()?)
 }
 impl<'a> Engine<'a> {
-    fn show(&self, c: &mut Canvas, s: State, tm: &mut Matrix, mut bytes: &[u8]) {
+    fn show(&self, c: &mut Canvas, s: State, tm: &mut Matrix, bytes: &[u8]) {
+        // A producer can put a complete row in one Tj by setting Tw or
+        // Tc to the distance between cells. Keep each origin. A multibyte
+        // character code may itself contain 0x20 and must not be split.
+        if (s.word + s.spacing).abs() > s.size.abs() * 0.42
+            && self.fonts.get(&s.font).is_some_and(Font::simple)
+        {
+            for chunk in bytes.chunk_by(|a, b| (*a == b' ') == (*b == b' ')) {
+                if c.page.cells.len() > 100_000 {
+                    break;
+                }
+                self.show_run(c, s, tm, chunk);
+            }
+        } else {
+            self.show_run(c, s, tm, bytes)
+        }
+    }
+    fn show_run(&self, c: &mut Canvas, s: State, tm: &mut Matrix, mut bytes: &[u8]) {
         let Some(f) = self.fonts.get(&s.font) else {
             c.glyphs += bytes.len();
             c.unmapped += bytes.len();
@@ -167,7 +184,14 @@ impl<'a> Engine<'a> {
             bytes = &bytes[n..]
         }
         t.retain(|c| !c.is_control() || c.is_whitespace());
-        let bbox = mask.unwrap_or_else(|| tr.rect(0., s.rise - s.size * 0.18, width, s.size));
+        let mut ink_width = width;
+        if s.spacing.abs() > s.size.abs() * 0.3 {
+            ink_width -= s.spacing * s.scale
+        }
+        if t.ends_with(' ') && s.word.abs() > s.size.abs() * 0.3 {
+            ink_width -= s.word * s.scale
+        }
+        let bbox = mask.unwrap_or_else(|| tr.rect(0., s.rise - s.size * 0.18, ink_width, s.size));
         let size = mask.map_or(size, |r| (r[3] - r[1]) / 0.72);
         if !t.is_empty() && size > 0. && bbox.iter().all(|v| v.is_finite()) {
             // Rotate the baseline, not the text. Group adjacent glyphs
@@ -208,6 +232,7 @@ impl<'a> Engine<'a> {
                     && (last.size - size).abs() < 0.01
                     && (top - bbox[1]).abs() < 0.1
                     && (r - bbox[0]).abs() < size * 0.13
+                    && !((s.word + s.spacing).abs() > s.size.abs() * 0.42 && t.trim().is_empty())
                 {
                     last.text += &t;
                     last.bbox[2] = bbox[2];

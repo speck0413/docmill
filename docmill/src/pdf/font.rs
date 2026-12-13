@@ -223,6 +223,9 @@ impl<'a> Font<'a> {
             default,
         }
     }
+    pub(super) fn simple(&self) -> bool {
+        self.decoder.is_none()
+    }
     pub fn glyph(&self, b: &[u8], reflected: bool) -> (usize, String, f32) {
         let (n, key, id) = self.decoder.as_ref().map_or_else(
             || (1, u32::from(b[0]), u32::from(b[0])),

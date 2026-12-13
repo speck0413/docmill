@@ -199,7 +199,53 @@ fn match_cells(page: &Page, rect: Rect, pred: tableformer::Cells) -> Option<Vec<
     (grid.len() >= 2).then_some(grid)
 }
 
+// A detector's loose crop can drop the first rail, include the previous
+// heading or break a table in half. Resolve physically connected grids
+// on the page before assigning text to the remaining regions.
+fn physical_tables(c: &mut Canvas) {
+    if c.rules.is_empty() {
+        return;
+    }
+    let mut parts = c
+        .page
+        .cells
+        .iter()
+        .filter(|p| !p.text.trim().is_empty())
+        .map(Part::from)
+        .collect();
+    let mut placed = Vec::new();
+    grids(&mut parts, &c.rules, &mut placed);
+    for (_, block, rect) in placed {
+        let Block::Table(grid) = block else { continue };
+        // A small grid inside a drawing may be a legend or a title
+        // block. Keep the image intact in the absence of table evidence.
+        if c.detected.iter().any(|r| {
+            post::LABELS[r.label] == Picture
+                && r.score > Picture.threshold()
+                && post::coverage(rect, r.rect) > 0.9
+                && post::coverage(r.rect, rect) < 0.55
+        }) && !c.detected.iter().any(|r| {
+            post::LABELS[r.label] == Table
+                && r.score > Table.threshold()
+                && post::coverage(r.rect, rect) > 0.8
+        }) {
+            continue;
+        }
+        c.detected.retain(|r| {
+            !matches!(post::LABELS[r.label], Picture | Table | Index)
+                || post::coverage(r.rect, rect) < 0.65 && post::coverage(rect, r.rect) < 0.8
+        });
+        c.detected.push(heron::Region {
+            rect,
+            label: post::LABELS.iter().position(|l| *l == Table).unwrap(),
+            score: 1.,
+        });
+        c.tables.push((rect, grid));
+    }
+}
+
 pub(crate) fn prepare(c: &mut Canvas, pdf: &RenderPdf) {
+    physical_tables(c);
     let scale = 1024. / c.page.height;
     let mut image = None;
     for r in c.detected.iter().filter(|r| post::LABELS[r.label] == Table) {
@@ -225,6 +271,9 @@ pub(crate) fn prepare(c: &mut Canvas, pdf: &RenderPdf) {
     }
 }
 fn table(c: &Canvas, r: &Cluster, base: f32) -> Vec<Block> {
+    if let Some((_, g)) = c.tables.iter().find(|(rect, _)| *rect == r.rect) {
+        return vec![Block::Table(g.clone())];
+    }
     let (parts, mut placed) = geometric(c, r.rect);
     if placed.is_empty()
         && let Some((_, g)) = c

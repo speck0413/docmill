@@ -56,6 +56,14 @@ impl Part {
         } else if b.x - self.end > self.size.max(b.size) * 0.14
             && !self.t.ends_with(' ')
             && !b.t.starts_with(' ')
+            && !(self.mono
+                && b.mono
+                && b.t.starts_with('.')
+                && b.t
+                    .chars()
+                    .nth(1)
+                    .is_some_and(|c| c.is_alphabetic() || c == '_')
+                && b.x - self.end < self.size * 0.45)
         {
             self.t.push(' ')
         }
@@ -80,7 +88,14 @@ fn sanitize(t: &str) -> String {
         .replace('ﬄ', "ffl")
         .replace('\u{ad}', "")
 }
+fn ideograph(c: char) -> bool {
+    matches!(c,'\u{3041}'..='\u{30ff}'|'\u{3400}'..='\u{4dbf}'|'\u{4e00}'..='\u{9fff}'|'\u{f900}'..='\u{faff}'|'\u{20000}'..='\u{323af}')
+}
 fn join(s: &mut String, t: &str) {
+    if s.ends_with(ideograph) && t.starts_with(ideograph) {
+        s.push_str(t);
+        return;
+    }
     let last = s.split_whitespace().next_back().unwrap_or("");
     if let Some(stem) = last.strip_suffix('-')
         && stem.chars().count() > 1
@@ -164,415 +179,8 @@ fn unique(coords: &mut Vec<f32>) {
     coords.sort_by(f32::total_cmp);
     coords.dedup_by(|a, b| (*a - *b).abs() < 2.)
 }
-// Partial horizontal rules delimit independent vertical spans. A wrapped
-// label can straddle a boundary in the neighboring column.
-fn expand_spans(
-    grid: &mut [Vec<String>],
-    xs: &[f32],
-    bounds: &[f32],
-    strokes: &[[f32; 4]],
-    vertical: &[[f32; 4]],
-) {
-    let ruled = |j: usize, y: f32| {
-        vertical
-            .iter()
-            .any(|[x, t, _, b]| (x - xs[j]).abs() < 1.5 && *t < y && *b > y)
-    };
-    let mut header = false;
-    // In register diagrams the bit row is fully divided, the field row
-    // is ruled by field and the access/reset row may have no dividers.
-    let bits = grid.len().is_multiple_of(3)
-        && grid.as_chunks::<3>().0.iter().all(|band| {
-            band[0].len() >= 4
-                && band[0].windows(2).all(|w| {
-                    w[0].parse::<u16>()
-                        .ok()
-                        .zip(w[1].parse::<u16>().ok())
-                        .is_some_and(|(a, b)| b.checked_add(1) == Some(a))
-                })
-        });
-    for (i, row) in grid.iter_mut().enumerate() {
-        let mut y = (bounds[i] + bounds[i + 1]) * 0.5;
-        if bits && i % 3 == 2 && !(1..row.len()).any(|j| ruled(j, y)) {
-            y = (bounds[i - 1] + bounds[i]) * 0.5;
-        }
-        let mut start = 0;
-        for end in 1..=row.len() {
-            if end < row.len() && !ruled(end, y) {
-                continue;
-            }
-            let group = &mut row[start..end];
-            start = end;
-            // Header-only dividers often separate unruled min/typ/max in
-            // the body. Do not fill a blank numeric limit from its neighbor.
-            if group.len() < 2 || group.iter().filter(|s| !s.is_empty()).count() != 1 {
-                continue;
-            }
-            let t = group.iter().find(|s| !s.is_empty()).unwrap().clone();
-            if i == 0
-                || bits
-                || (t.chars().any(char::is_alphabetic)
-                    && !t.chars().any(char::is_numeric)
-                    && t.len() < 96
-                    && (t.to_uppercase() == t
-                        || (end - group.len() > 0
-                            && !ruled(end - 1, (bounds[0] + bounds[1]) * 0.5))))
-            {
-                group.fill(t);
-            }
-        }
-    }
-    // Some PDFs stroke a background across both header levels.
-    // Detect the new internal divider even when the horizontal line
-    // traverses the entire table.
-    let tier = (1..xs.len() - 1).any(|j| {
-        !ruled(j, (bounds[0] + bounds[1]) * 0.5)
-            && ruled(j, (bounds[1] + bounds[2]) * 0.5)
-            && grid[0][j] == grid[0][j - 1]
-            && !grid[0][j].is_empty()
-            && !grid[1][j].is_empty()
-            && !grid[1][j - 1].is_empty()
-    });
-    for (j, pair) in xs.windows(2).enumerate() {
-        let mid = (pair[0] + pair[1]) * 0.5;
-        let mut from = 0;
-        for end in 1..=grid.len() {
-            if end < grid.len()
-                && !strokes
-                    .iter()
-                    .any(|[x, y, a, _]| *x <= mid && mid <= *a && (*y - bounds[end]).abs() < 1.5)
-            {
-                if end == 1 {
-                    header = true;
-                }
-                continue;
-            }
-            let span = &mut grid[from..end];
-            from = end;
-            if (2..=32).contains(&span.len()) {
-                let mut label = String::new();
-                for r in span.iter().filter(|r| !r[j].is_empty()) {
-                    if !label.is_empty() && (r[j].starts_with(char::is_numeric) || label == r[j]) {
-                        label.clear();
-                        break;
-                    }
-                    join(&mut label, &r[j]);
-                }
-                if !label.is_empty() && label.len() < 200 {
-                    for r in span {
-                        r[j].clone_from(&label)
-                    }
-                }
-            }
-        }
-    }
-    // Markdown has one header row. Combine only genuine tiers.
-    if (tier
-        || header
-            && grid[0]
-                .iter()
-                .zip(&grid[1])
-                .any(|(a, b)| a == b && !a.is_empty()))
-        && grid.len() > 2
-        && grid[1].iter().all(|v| !v.starts_with(char::is_numeric))
-    {
-        let (first, rest) = grid.split_first_mut().unwrap();
-        for (a, b) in first.iter_mut().zip(&mut rest[0]) {
-            if !b.is_empty() && a != b {
-                if !a.is_empty() {
-                    a.push_str(" - ")
-                }
-                a.push_str(b);
-            }
-            b.clear();
-        }
-    }
-}
-fn grids(parts: &mut Vec<Part>, rules: &[[f32; 4]], out: &mut Vec<Placed>) {
-    // Cluster coincident x positions. Many producers stroke each cell separately.
-    let mut vertical: Vec<_> = rules
-        .iter()
-        .filter(|[x, y, a, b]| a - x < 1. && b - y > 4.)
-        .copied()
-        .collect();
-    vertical.sort_by(|a, b| a[0].total_cmp(&b[0]));
-    let mut hs: Vec<_> = rules
-        .iter()
-        .filter(|[x, y, a, b]| b - y < 1. && a - x > 3.)
-        .copied()
-        .collect();
-    hs.sort_by_key(|[x, y, ..]| ((y * 2.).round() as i32, *x as i32));
-    let mut joined: Vec<[f32; 4]> = vec![];
-    for h in hs {
-        if let Some(last) = joined.last_mut()
-            && (last[1] - h[1]).abs() < 0.6
-            && h[0] <= last[2] + 2.
-            && h[0] >= last[0] - 2.
-        {
-            last[2] = last[2].max(h[2])
-        } else {
-            joined.push(h)
-        }
-    }
-    let mut groups: Vec<(f32, f32, Vec<f32>)> = vec![];
-    for &[x, y, a, _] in &joined {
-        if a - x < 40. {
-            continue;
-        }
-        if let Some(g) = groups.iter_mut().rev().find(|(l, r, ys)| {
-            (x - l).abs() < 3.
-                && (a - r).abs() < 3.
-                && (y - ys.last().unwrap() < 180.
-                    || vertical.iter().any(|[u, t, _, b]| {
-                        (u - l).abs() < 4. && *t <= ys.last().unwrap() + 1. && *b >= y - 1.
-                    }))
-        }) {
-            g.2.push(y)
-        } else {
-            groups.push((x, a, vec![y]))
-        }
-    }
-    groups.sort_by(|a, b| (b.1 - b.0).total_cmp(&(a.1 - a.0)));
-    for (left, right, mut ys) in groups {
-        if ys.len() >= 2 {
-            let (top, bottom) = (ys[0], *ys.last().unwrap());
-            for &[x, y, a, _] in &joined {
-                if y > top
-                    && y < bottom
-                    && x >= left - 2.
-                    && a <= right + 2.
-                    && a - x > (right - left) * 0.15
-                    && (x - left < 4. || right - a < 4. || a - x > (right - left) * 0.22)
-                {
-                    ys.push(y)
-                }
-            }
-        }
-        unique(&mut ys);
-        if ys.len() < 3 {
-            continue;
-        }
-        // A fragmented or open bottom border need not terminate the
-        // grid. Look for a common end to both side rails and at least
-        // one interior divider, with a populated band just below it.
-        let last = ys[ys.len() - 1];
-        let edge: Vec<_> = vertical
-            .iter()
-            .filter(|[x, t, _, b]| {
-                *x >= left - 2.
-                    && *x <= right + 2.
-                    && *t <= last + 1.
-                    && *b > last + 4.
-                    && *b - last < (last - ys[ys.len() - 2]) * 2.5
-            })
-            .collect();
-        if let Some(end) = edge.iter().find(|p| (left - p[0]).abs() < 2.).map(|p| p[3])
-            && edge
-                .iter()
-                .any(|p| (right - p[0]).abs() < 2. && (p[3] - end).abs() < 1.)
-            && edge
-                .iter()
-                .any(|p| p[0] > left + 4. && p[0] < right - 4. && (p[3] - end).abs() < 1.)
-            && parts
-                .iter()
-                .filter(|p| p.x >= left - 1. && p.x < right && p.y > last && p.y < end)
-                .count()
-                >= 2
-        {
-            ys.push(end);
-        }
-        // Split successive tables where the vertical borders stop.
-        let mut start = 0;
-        for i in 1..=ys.len() {
-            if i < ys.len() {
-                let mid = (ys[i - 1] + ys[i]) / 2.;
-                if rules.iter().any(|[x, y, a, b]| {
-                    a - x < 1.
-                        && *x >= left - 2.
-                        && *x <= right + 2.
-                        && *y <= mid
-                        && *b >= mid
-                        && ((*x - left).abs() < 2.
-                            || (*x - right).abs() < 2.
-                            || (*y <= ys[i - 1] + 1. && *b >= ys[i] - 1.))
-                }) {
-                    continue;
-                }
-            }
-            let bounds = &ys[start..i];
-            start = i;
-            if bounds.len() < 3 {
-                continue;
-            }
-            let top = bounds[0];
-            let bottom = bounds[bounds.len() - 1];
-            let mut xs = vec![left, right];
-            for col in vertical.chunk_by(|a, b| (a[0] - b[0]).abs() < 1.) {
-                let x = col[0][0];
-                if x <= left + 3. || x >= right - 3. {
-                    continue;
-                }
-                let mut intervals: Vec<_> = col
-                    .iter()
-                    .map(|[_, y, _, b]| (y.max(top), b.min(bottom)))
-                    .filter(|(y, b)| b > y)
-                    .collect();
-                intervals.sort_by(|a, b| a.0.total_cmp(&b.0));
-                let mut covered = 0.;
-                let mut cursor = top;
-                for (a, b) in intervals {
-                    covered += (b - a.max(cursor)).max(0.);
-                    cursor = cursor.max(b)
-                }
-                // A short internal divider may split just one parameter
-                // into two independently ruled sub-rows. Require multiple
-                // labels set against that divider and a T-junction.
-                let subcolumn = covered > 20.
-                    && col.iter().any(|&[_, t, _, b]| {
-                        t > top
-                            && b < bottom
-                            && b - t > 20.
-                            && joined
-                                .iter()
-                                .any(|&[l, y, ..]| (l - x).abs() < 1. && y > t + 3. && y < b - 3.)
-                            && parts
-                                .iter()
-                                .filter(|p| p.y > t && p.y < b && (p.x - x - 2.).abs() < 1.2)
-                                .take(2)
-                                .count()
-                                == 2
-                    });
-                if subcolumn
-                    || covered > (bottom - top) * 0.25
-                    || col.iter().any(|[_, y, _, b]| {
-                        *y >= top - 1.
-                            && *y < bounds[1] + 1.
-                            && *b >= bounds[1] - 1.
-                            && (*y <= top + 1. || *b >= bounds[2] - 1.)
-                            && *b <= bottom + 1.
-                    })
-                {
-                    xs.push(x)
-                }
-            }
-            // Some producers omit the symbol/description divider, but
-            // stroke the two cells separately along their bottom edges.
-            let mut starts = vec![];
-            for &[x, y, a, b] in rules {
-                if b - y < 1.
-                    && y > top
-                    && y < bottom + 1.
-                    && x > left + 10.
-                    && x < right - 10.
-                    && a - x > 20.
-                    && parts
-                        .iter()
-                        .any(|p| p.y > top && p.y < bottom && (p.x - x - 2.).abs() < 1.)
-                {
-                    starts.push(x)
-                }
-            }
-            starts.sort_by(f32::total_cmp);
-            for g in starts.chunk_by(|a, b| (a - b).abs() < 1.) {
-                if g.len() >= 3
-                    && parts
-                        .iter()
-                        .filter(|p| p.y > top && p.y < bottom && (p.x - g[0] - 2.).abs() < 1.)
-                        .count()
-                        >= 3
-                {
-                    xs.push(g[0])
-                }
-            }
-            unique(&mut xs);
-            if xs.len() < 3 || xs.len() > 64 {
-                continue;
-            }
-            let inside = |p: &Part| p.y >= top && p.y < bottom && p.x >= left - 1. && p.x < right;
-            let rows = lines(parts.iter().filter(|p| inside(p)).cloned().collect());
-            if rows.len() >= 3
-                && rows.iter().filter(|r| r.iter().any(|p| p.mono)).count() * 2 > rows.len()
-                && xs.len() == 3
-            {
-                out.push((
-                    top,
-                    Block::Code(
-                        String::new(),
-                        rows.iter()
-                            .map(|r| flatten(r).t)
-                            .collect::<Vec<_>>()
-                            .join("\n"),
-                    ),
-                    [left, top, right, bottom],
-                ));
-                parts.retain(|p| !inside(p));
-                continue;
-            }
-            // Register maps may print multiple aligned bit rows inside
-            // a single ruled band.
-            if bounds.len() == 3
-                && xs.len() >= 5
-                && rows.len() > 2
-                && rows.iter().all(|r| compact(r).len() == xs.len() - 1)
-            {
-                out.push((
-                    top,
-                    Block::Table(
-                        rows.iter()
-                            .map(|r| compact(r).iter().map(|p| sanitize(&p.t)).collect())
-                            .collect(),
-                    ),
-                    [left, top, right, bottom],
-                ));
-                parts.retain(|p| !inside(p));
-                continue;
-            }
-            let mut grid = vec![vec![String::new(); xs.len() - 1]; bounds.len() - 1];
-            for row in rows {
-                let ri = bounds.partition_point(|v| *v <= row[0].y) - 1;
-                for chunk in row.chunk_by(|a, b| {
-                    xs.partition_point(|x| *x <= a.x + 1.) == xs.partition_point(|x| *x <= b.x + 1.)
-                }) {
-                    let p = flatten(chunk);
-                    let col = xs
-                        .partition_point(|x| *x <= p.x + 1.)
-                        .saturating_sub(1)
-                        .min(xs.len() - 2);
-                    // A centred bit-field label crossing a missing ruling
-                    // belongs to both positions. Blank, unruled limits on
-                    // either side of a numeric value must stay blank.
-                    if col + 1 < xs.len() - 1
-                        && p.t.chars().any(char::is_alphabetic)
-                        && p.x < xs[col + 1] - 1.
-                        && p.end > xs[col + 1] + 1.
-                        && (p.x + p.end - xs[col] - xs[col + 2]).abs() < 3.
-                        && !vertical.iter().any(|&[x, t, _, b]| {
-                            (x - xs[col + 1]).abs() < 1.5 && t < p.y && b > p.y
-                        })
-                    {
-                        join(&mut grid[ri][col + 1], &p.t);
-                    }
-                    join(&mut grid[ri][col], &p.t);
-                }
-            }
-            if grid.iter().flatten().filter(|t| !t.is_empty()).count() * 3
-                < grid.len() * (xs.len() - 1)
-            {
-                continue;
-            }
-            expand_spans(&mut grid, &xs, bounds, &joined, &vertical);
-            grid.retain(|r| r.iter().any(|v| !v.is_empty()));
-            if grid.len() >= 2
-                && grid
-                    .iter()
-                    .any(|r| r.iter().filter(|v| !v.is_empty()).count() > 1)
-            {
-                out.push((top, Block::Table(grid), [left, top, right, bottom]));
-                parts.retain(|p| !inside(p))
-            }
-        }
-    }
-}
+mod ruled;
+use ruled::grids;
 // Build line groups before graph traversal. An isolated wide space can
 // belong to an aligned table. Repeated long runs on both sides of a
 // gutter are stronger evidence for independent columns.
@@ -980,6 +588,7 @@ pub(super) fn assemble(
         .map_or(10., |(k, _)| k as f32)
         .max(1.);
     let count = cs.len();
+    let rails = cs.iter().map(continuations::Rails::new).collect::<Vec<_>>();
     // A running chapter title can vary across the book. Near the outer
     // edge, repeated placement in a section is sufficient evidence.
     let running = |cell: &Cell, height: f32| {
@@ -1046,7 +655,7 @@ pub(super) fn assemble(
             options.completed(d.pages.len(), count)?;
         }
     }
-    continuations::carry_headers(&mut d.pages);
+    continuations::carry_headers(&mut d.pages, &rails);
     if !d.strict_docling {
         for page in d.pages.iter_mut().filter(|p| p.no_text) {
             let n = page.number.expect("PDF page");
