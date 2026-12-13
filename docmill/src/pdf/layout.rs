@@ -965,7 +965,7 @@ pub(super) fn assemble(
                 // The detector may absorb a running header into the edge
                 // of a logo. Record that text as furniture so it is not
                 // duplicated in the picture's native labels.
-                learned::running_text(&mut c.page, &running);
+                learned::running_text(&mut c.page, running);
                 d.pages.push(c.page);
                 options.completed(d.pages.len(), count)?;
                 continue;
