@@ -404,7 +404,7 @@ fn embedding_page_progress_limits_and_cancellation() {
 }
 
 #[test]
-fn reject_encrypted_pdf() {
+fn reject_encrypted_pdf_unless_the_user_password_is_empty() {
     use lopdf::{EncryptionState, EncryptionVersion, Permissions};
     let bytes = pdf(&["BT /F 10 Tf 20 200 Td (Example) Tj ET"]);
     for user_password in ["secret", ""] {
@@ -422,6 +422,11 @@ fn reject_encrypted_pdf() {
         let mut out = vec![];
         d.save_to(&mut out).unwrap();
         let result = docmill::convert_bytes(&out, "encrypted.pdf", &Default::default());
+        if user_password.is_empty() {
+            // Permission-only encryption: readers open it without a prompt.
+            assert!(result.unwrap().to_markdown().contains("Example"));
+            continue;
+        }
         assert!(
             result
                 .as_ref()

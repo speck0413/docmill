@@ -250,7 +250,9 @@ PNG assets together. `write_referenced_images(dir)` writes the relative
 The optional `max_bytes` limit checks source bytes, including while reading
 a path. `max_pages` counts PDF pages, slides, sheets or one logical page
 for other formats. Both limits are inclusive. An over-limit input fails
-as a whole. `Error` distinguishes `UnsupportedFormat`, `EncryptedPdf`,
+as a whole. PDFs encrypted with an empty user password (permissions only)
+open normally; `EncryptedPdf` means a password is required.
+`Error` distinguishes `UnsupportedFormat`, `EncryptedPdf`,
 `TooLarge`, `Cancelled`, `Parse` and `Io`. Internal guards also bound
 decompression, table expansion and page complexity. These include a
 million expanded table positions per document and a 256 MiB estimate

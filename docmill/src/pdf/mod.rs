@@ -605,7 +605,10 @@ fn decode_pixels(doc: &Pdf, st: &Stream) -> Option<image::DynamicImage> {
 }
 pub fn read(out: &mut Document, data: &[u8], options: &Options) -> Result<()> {
     let doc = match Pdf::load_mem(data) {
-        Ok(doc) if doc.is_encrypted() || doc.encryption_state.is_some() => {
+        // An empty user password only restricts permissions: every reader
+        // opens such a file, and the loader has already decrypted it. Any
+        // other encryption needs a password the caller cannot supply.
+        Ok(doc) if doc.is_encrypted() && doc.encryption_state.is_none() => {
             return Err(Error::EncryptedPdf.into());
         }
         Ok(doc) => doc,
