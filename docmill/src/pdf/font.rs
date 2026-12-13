@@ -75,6 +75,7 @@ fn symbol(byte: u8) -> Option<char> {
             .chars()
             .nth((byte - b'a') as usize),
         b'-' => Some('−'),
+        0xb0 => Some('°'),
         0xb1 => Some('±'),
         0xb4 => Some('×'),
         0xb8 => Some('÷'),
@@ -82,6 +83,19 @@ fn symbol(byte: u8) -> Option<char> {
         0xb3 => Some('≥'),
         0xb9 => Some('≠'),
         0xa5 => Some('∞'),
+        _ => None,
+    }
+}
+// Some producers subset the Windows Symbol face by glyph ID. In that
+// encoding even the negative sign is a control code. Require both the
+// glyph ID and its advance in a matching, otherwise unmapped font.
+fn symbol_id(id: u32, width: f32) -> Option<char> {
+    match (id, width.round() as u32) {
+        (16, 549) => Some('−'),
+        (58, 768) => Some('Ω'),
+        (80, 576) => Some('µ'),
+        (86, 603) => Some('σ'),
+        (113, 400) => Some('°'),
         _ => None,
     }
 }
@@ -93,6 +107,7 @@ pub(super) struct Font<'a> {
     base: Option<Encoding<'a>>,
     cid: bool,
     symbolic: bool,
+    symbol_ids: bool,
     widths: HashMap<u32, f32>,
     default: f32,
 }
@@ -174,6 +189,10 @@ impl<'a> Font<'a> {
         Self {
             // Subset fonts sometimes give Symbol letters numeric /cNN
             // glyph names, with WinAnsi as a placeholder base encoding.
+            symbol_ids: name.ends_with("_Symbol_00")
+                && !f.has(b"Encoding")
+                && !f.has(b"ToUnicode")
+                && name_of(f) == b"TrueType",
             symbolic: name.rsplit('+').next() == Some("Symbol")
                 && !f.has(b"ToUnicode")
                 && (!f.has(b"Encoding")
@@ -220,6 +239,17 @@ impl<'a> Font<'a> {
                     BfString::Char(c @ '0'..='9') if self.raised.contains(&key) => {
                         SUPERSCRIPT[c as usize - '0' as usize].to_string()
                     }
+                    // Windows Symbol often uses a private-use mapping
+                    // even with ToUnicode. Other fonts keep their PUA.
+                    BfString::Char(c @ '\u{f020}'..='\u{f0ff}')
+                        if self.name.ends_with("SymbolMT") =>
+                    {
+                        match c {
+                            '\u{f06d}' => 'µ',
+                            _ => symbol(c as u8).unwrap_or(c),
+                        }
+                        .to_string()
+                    }
                     BfString::Char(c) => c.to_string(),
                 });
                 break;
@@ -228,6 +258,13 @@ impl<'a> Font<'a> {
         let bytes = &b[..n];
         let id = bytes.iter().fold(0u32, |v, x| (v << 8) + u32::from(*x));
         let s = mapped
+            .or_else(|| {
+                if self.symbol_ids {
+                    symbol_id(id, *self.widths.get(&id)?).map(|v| v.to_string())
+                } else {
+                    None
+                }
+            })
             .or_else(|| self.masks.get(&id).map(|g| g.value.to_string()))
             .or_else(|| {
                 self.symbolic

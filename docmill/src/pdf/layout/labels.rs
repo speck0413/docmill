@@ -16,7 +16,9 @@ fn horizontally_joined(row: Vec<Part>) -> Vec<Part> {
                 && p.t.split_whitespace().count() >= 4;
             let phrase = gap < 0.42
                 && (p.t.len() > 2 || a.t.len() > 2)
-                && (a.t.chars().any(char::is_lowercase)
+                && (p.t.starts_with('=')
+                    || a.t.ends_with(['=', ','])
+                    || a.t.chars().any(char::is_lowercase)
                     || p.t.chars().any(char::is_lowercase)
                     || a.bold && p.bold
                     || gap < 0.26
@@ -65,6 +67,10 @@ fn continuation(a: &Part, b: &Part) -> bool {
     // Wrap annotations within their own column, but never join a stack of
     // numeric limits, independent tick labels, pins or bit names.
     (centered || aligned)
+        && !a
+            .t
+            .chars()
+            .all(|c| c.is_ascii_digit() || "−-+.,x^".contains(c))
         && (a.t.chars().any(char::is_lowercase) || b.t.chars().any(char::is_lowercase))
         && !b.t.starts_with(|c: char| c.is_ascii_digit())
         && (a.t.len() > 1 && b.t.len() > 1)
@@ -123,7 +129,67 @@ fn device_panels(rows: &[Vec<Part>]) -> Option<Vec<f32>> {
         .collect()
 }
 
-pub(crate) fn figure_labels(page: &Page, rect: Rect) -> Vec<Vec<(String, Rect)>> {
+// Some scales put a signed quantity on the axis baseline, then a
+// stacked power-of-two fraction beside it. Require the physical bar,
+// aligned numeric operands, and the power, not just stacked numbers.
+fn powers(rows: &mut [Vec<Part>], rules: &[Rect]) {
+    for i in 1..rows.len().saturating_sub(1) {
+        let (before, after) = rows.split_at_mut(i);
+        let above = &mut before[i - 1];
+        if !above
+            .iter()
+            .any(|p| p.t.chars().any(|c| c.is_ascii_digit()))
+        {
+            continue;
+        }
+        let (middle, after) = after.split_at_mut(1);
+        let below = &mut after[0];
+        for p in &mut middle[0] {
+            if !p.t.starts_with(['+', '−', '-']) || !p.t.chars().any(char::is_alphabetic) {
+                continue;
+            }
+            let size = p.size;
+            let Some(&[l, t, r, _]) = rules.iter().find(|&&[x, t, r, b]| {
+                (b - t).abs() < 0.5
+                    && (t - p.y).abs() < 0.2 * size
+                    && (0.0..size).contains(&(x - p.end))
+                    && (size..6. * size).contains(&(r - x))
+            }) else {
+                continue;
+            };
+            let inside =
+                |a: &Part| a.x >= l - 0.5 && a.end <= r + 0.5 && (t - a.y).abs() < 1.8 * size;
+            let operand = |row: &[Part]| {
+                let runs = row
+                    .iter()
+                    .filter(|v| inside(v))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                if runs.is_empty() {
+                    return None;
+                }
+                let term = flatten(&runs);
+                ((term.x + term.end - l - r).abs() < 0.6 * size
+                    && term
+                        .t
+                        .chars()
+                        .all(|c| c.is_ascii_digit() || " +−-.^".contains(c))
+                    && term.t.contains('^'))
+                .then_some(term)
+            };
+            if let (Some(num), Some(den)) = (operand(above), operand(below)) {
+                p.t += &format!(" ({})/{}", num.t, den.t);
+                p.end = r;
+                p.top = num.top;
+                p.bottom = den.bottom;
+                above.retain(|a| !inside(a));
+                below.retain(|a| !inside(a));
+            }
+        }
+    }
+}
+
+pub(super) fn figure_labels(page: &Page, rect: Rect, rules: &[Rect]) -> LabelRows {
     let furniture = page
         .blocks
         .iter()
@@ -140,7 +206,8 @@ pub(crate) fn figure_labels(page: &Page, rect: Rect) -> Vec<Vec<(String, Rect)>>
         })
         .map(Part::from)
         .collect();
-    let lines = lines(parts);
+    let mut lines = lines(parts);
+    powers(&mut lines, rules);
     let mut rows = pairs::callouts(&lines).unwrap_or_else(|| assemble(lines));
     if let Some(cuts) = device_panels(&rows) {
         let mut panels = vec![Vec::new(); cuts.len() + 1];

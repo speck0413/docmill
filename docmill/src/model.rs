@@ -360,17 +360,15 @@ impl DoclingDocument {
                 if !doc.strict_docling
                     && doc.kind == "pdf"
                     && matches!(b, Block::Picture(_) | Block::MissingPicture)
-                    && let Some(rect) = page.bounds.get(idx).copied()
+                    && let Some(n) = page.number
+                    && let Some(rows) = doc.pdf_labels.get(&(n, idx))
                 {
-                    let rows = pdf::figure_labels(page, rect);
-                    if !rows.is_empty() {
-                        // Docling permits namespaced custom metadata. Row lengths
-                        // index the ordinary TextItem children, never the caption.
-                        self.0.pointer_mut(&path[1..]).unwrap()["meta"] = json!({"docmill__label_rows":rows.iter().map(Vec::len).collect::<Vec<_>>()});
-                    }
-                    for (name, bounds) in rows.into_iter().flatten() {
-                        let mut child = text_item("text", &name);
-                        child["prov"] = provenance(page, bounds, name.chars().count(), true);
+                    // Docling permits namespaced custom metadata. Row lengths
+                    // index the ordinary TextItem children, never the caption.
+                    self.0.pointer_mut(&path[1..]).unwrap()["meta"] = json!({"docmill__label_rows":rows.iter().map(Vec::len).collect::<Vec<_>>()});
+                    for (name, bounds) in rows.iter().flatten() {
+                        let mut child = text_item("text", name);
+                        child["prov"] = provenance(page, *bounds, name.chars().count(), true);
                         self.push(&path, "texts", child);
                     }
                 }

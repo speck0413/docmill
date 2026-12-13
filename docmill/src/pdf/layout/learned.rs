@@ -320,6 +320,37 @@ pub(super) fn assemble(d: &mut Document, c: &mut Canvas, pdf: &RenderPdf, base: 
             visible.push(region(Caption, b));
         }
     }
+    // A detector can include the preceding table's note in a plot.
+    // Split at its baseline, retaining the whole printed note.
+    let mut notes = Vec::new();
+    for r in visible
+        .iter_mut()
+        .filter(|r| post::LABELS[r.label] == Picture)
+    {
+        let [l, t, u, ..] = r.rect;
+        if let Some(p) = page.cells.iter().find(|p| {
+            (p.bbox[0] - l).abs() < 5.
+                && (p.bbox[1] - t).abs() < 4.
+                && super::captions::table_note(c, p)
+        }) {
+            let note = page
+                .cells
+                .iter()
+                .filter(|v| {
+                    (v.bbox[1] - p.bbox[1]).abs() < 1. && v.bbox[0] >= l - 5. && v.bbox[2] <= u + 5.
+                })
+                .fold(p.bbox, |a, v| figures::union(a, v.bbox));
+            if note[3] + 1. < r.rect[3] {
+                r.rect[1] = note[3] + 1.;
+                notes.push(heron::Region {
+                    label: post::LABELS.iter().position(|&l| l == Footnote).unwrap(),
+                    score: 1.,
+                    rect: note,
+                })
+            }
+        }
+    }
+    visible.extend(notes);
     let mut clusters = post::process(page, &visible);
     // Recover edge labels whose centres lie inside a detected picture
     // but whose estimated em boxes extend just beyond the crop.

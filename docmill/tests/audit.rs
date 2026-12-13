@@ -30,9 +30,9 @@ macro_rules! book {
         }
     };
 }
-book!(ads, "ti/ads1115/vA/ads1115.pdf", &[1, 6, 12, 42, 45]);
-book!(tmp, "ti/tmp102/vA/tmp102.pdf", &[1, 5, 13, 16, 17]);
-book!(tps, "ti/tps22916/vD/tps22916.pdf", &[1, 17, 22, 24, 27]);
+book!(ads, "ti/ads1115/vA/ads1115.pdf", &[1, 6, 7, 12, 23, 42, 45]);
+book!(tmp, "ti/tmp102/vA/tmp102.pdf", &[1, 5, 7, 13, 16, 17]);
+book!(tps, "ti/tps22916/vD/tps22916.pdf", &[1, 8, 17, 22, 24, 27]);
 book!(
     rp20,
     "rpi/rp2040/v1/rp2040-datasheet.pdf",
@@ -528,4 +528,67 @@ fn distinguish_small_sections_addendum_titles_and_notes() {
             < md.find("TAPE AND REEL INFORMATION").unwrap()
     );
     assert!(md.contains("*All dimensions are nominal") && !md.contains("## *All dimensions"));
+}
+
+// Extra pages beyond the 25-page audit. Every separately numbered plot
+// should own its scales and legend, even across mixed-font rotated runs.
+#[test]
+fn paired_charts_own_their_axes() {
+    let Some(d) = ads() else { return };
+    for (book, page, chapter, first) in [
+        (d, 7, 5, 2),
+        (tmp().unwrap(), 7, 5, 1),
+        (tps().unwrap(), 8, 6, 1),
+    ] {
+        for n in first..first + 6 {
+            let labels = book.labels(page, &format!("Figure {chapter}-{n}."));
+            assert!(
+                labels.len() >= 10 && !labels.iter().any(|s| s.contains("Figure ")),
+                "{labels:?}"
+            );
+        }
+    }
+    let values = d.labels(7, "Figure 5-2.");
+    assert!(values.contains(&"VDD = 5 V") && !values.contains(&"Supply Voltage (V)"));
+    assert!(d.labels(7, "Figure 5-4.").contains(&"Offset Error (µV)"));
+    assert!(d.labels(7, "Figure 5-5.").contains(&"Offset Voltage (µV)"));
+    let d = tmp().unwrap();
+    let first = d.labels(7, "Figure 5-1.");
+    assert!(
+        first.contains(&"IQ (µA)") && first.contains(&"Temperature (°C)"),
+        "{first:?}"
+    );
+    assert!(d.labels(7, "Figure 5-2.").contains(&"ISD (nA)"));
+    assert!(d.page(7).contains("Current vs Temperature"));
+    assert!(d.page(7).contains("Bus Frequency (Temperature"));
+    let values = tps().unwrap().labels(8, "Figure 6-1.");
+    assert!(values.contains(&"RON (mΩ)"), "{values:?}");
+    let temps = tps().unwrap().labels(8, "Figure 6-2.");
+    assert!(temps.contains(&"−40°C"), "{temps:?}");
+}
+
+#[test]
+fn plot_below_a_centered_table_preserves_both() {
+    let Some(d) = ads() else { return };
+    let tables = d.items(23, "tables");
+    assert_eq!(tables.len(), 1);
+    assert!(d.caption(tables[0]).starts_with("Table 7-3."));
+    let data = d.table(23, 0);
+    assert_eq!(data[1][1], "7FFFh");
+    assert_eq!(data.last().unwrap()[1], "8000h");
+    let labels = d.labels(23, "Figure 7-12.");
+    assert!(
+        !labels
+            .iter()
+            .any(|s| s.starts_with("Table") || s.contains("Excludes"))
+    );
+    assert!(labels.contains(&"Input Voltage VIN"));
+    assert_eq!(
+        labels
+            .iter()
+            .filter(|s| s.contains("(2^15 - 1)/2^15"))
+            .count(),
+        2,
+        "{labels:?}"
+    );
 }

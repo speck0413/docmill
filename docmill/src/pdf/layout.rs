@@ -3,7 +3,6 @@ mod continuations;
 mod labels;
 mod reading;
 use super::*;
-pub(crate) use labels::figure_labels;
 #[cfg(feature = "full")]
 pub(super) use learned::prepare;
 #[derive(Clone)]
@@ -902,6 +901,26 @@ fn indents(page: &mut Page) {
         }
     }
 }
+// A picture's labels need the native linework and the layout's
+// assembled math. Resolve them once before restoring raw PDF cells.
+fn finish_page(d: &mut Document, mut page: Page, rules: &[[f32; 4]]) {
+    captions::combine(&mut page);
+    indents(&mut page);
+    if !d.strict_docling
+        && let Some(n) = page.number
+    {
+        for (i, (b, &rect)) in page.blocks.iter().zip(&page.bounds).enumerate() {
+            if matches!(b, Block::Picture(_) | Block::MissingPicture) {
+                let rows = labels::figure_labels(&page, rect, rules);
+                if !rows.is_empty() {
+                    d.pdf_labels.insert((n, i), rows);
+                }
+            }
+        }
+    }
+    d.pages.push(page);
+}
+
 pub(super) fn assemble(
     d: &mut Document,
     mut cs: Vec<Canvas>,
@@ -958,19 +977,21 @@ pub(super) fn assemble(
         for canvas in batch {
             options.check_cancelled()?;
             let mut c = std::mem::take(canvas);
+            let panels = figures::panels::find(&c);
             #[cfg(feature = "full")]
             if let Some(pdf) = pdf
+                && panels.is_none()
                 && learned::assemble(d, &mut c, pdf, base)
             {
                 // The detector may absorb a running header into the edge
                 // of a logo. Record that text as furniture so it is not
                 // duplicated in the picture's native labels.
                 learned::running_text(&mut c.page, running);
-                d.pages.push(c.page);
+                finish_page(d, c.page, &c.rules);
                 options.completed(d.pages.len(), count)?;
                 continue;
             }
-            let mut placed = figures::extract(d, &mut c, pdf);
+            let mut placed = figures::extract(d, &mut c, pdf, panels);
             let mut page = c.page;
             placed.extend(c.pics.into_iter().map(|(r, b)| (r[1], b, r)));
             for cell in &page.cells {
@@ -992,15 +1013,15 @@ pub(super) fn assemble(
                 })
                 .map(Part::from)
                 .collect();
-            grids(&mut parts, &c.rules, &mut placed);
-            columns(&mut page, parts, placed, &c.rules, base);
-            d.pages.push(page);
+            let (art, rules): (Vec<_>, Vec<_>) = c
+                .rules
+                .into_iter()
+                .partition(|s| c.regions.iter().any(|&r| figures::inside(r, *s)));
+            grids(&mut parts, &rules, &mut placed);
+            columns(&mut page, parts, placed, &rules, base);
+            finish_page(d, page, &art);
             options.completed(d.pages.len(), count)?;
         }
-    }
-    for page in &mut d.pages {
-        captions::combine(page);
-        indents(page);
     }
     continuations::carry_headers(&mut d.pages);
     compact_assets(d);

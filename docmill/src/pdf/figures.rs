@@ -1,5 +1,6 @@
 //! Match numbered captions to painted frames or the band of graphics above them.
 pub(super) mod drawings;
+pub(super) mod panels;
 use super::*;
 type Rect = [f32; 4];
 pub(super) fn inside([l, t, r, b]: Rect, [x, y, u, v]: Rect) -> bool {
@@ -88,7 +89,10 @@ fn locate(c: &Canvas, cap: &Cell) -> Option<Rect> {
         .iter()
         .filter(|p| {
             p.bbox[3] < y - 5.
-                && (caption(p) || p.size > cap.size + 2. || p.text.len() > 75)
+                && (layout::captions::numbered(&p.text)
+                    || layout::captions::table_note(c, p)
+                    || p.size > cap.size + 2.
+                    || p.text.len() > 75)
                 && p.bbox[2] > left
                 && p.bbox[0] < right
         })
@@ -238,19 +242,29 @@ pub(super) fn extract(
     d: &mut Document,
     c: &mut Canvas,
     pdf: Option<&RenderPdf>,
+    panels: Option<Vec<(usize, Rect)>>,
 ) -> Vec<(f32, Block, Rect)> {
     let mut out = vec![];
     let mut image = None;
     let mut regions = vec![];
-    for cap in c.page.cells.iter().filter(|p| caption(p)) {
-        if let Some(r) = locate(c, cap) {
-            regions.push((Some(cap), r));
+    let framed = panels.is_some();
+    if let Some(plots) = panels {
+        for (i, r) in plots {
+            regions.push((Some(&c.page.cells[i]), r));
             c.regions.push(r);
         }
+    } else {
+        for cap in c.page.cells.iter().filter(|p| caption(p)) {
+            if let Some(r) = locate(c, cap) {
+                regions.push((Some(cap), r));
+                c.regions.push(r);
+            }
+        }
     }
-    // A multi-row panel occupying both columns is a single illustration.
+    // Keep a montage without individual frames as a single illustration.
     // Include its individual captions in the bitmap and searchable text.
-    if regions.len() >= 3
+    if !framed
+        && regions.len() >= 3
         && regions
             .iter()
             .all(|(cap, r)| r[3] - r[1] > 55. && cap.is_some_and(|p| p.bbox[1] >= r[3]))
@@ -298,7 +312,9 @@ pub(super) fn extract(
         let [x, y, _, _] = r;
         let mut order = y;
         if let Some(cap) = cap {
-            if y < cap.bbox[1] {
+            if framed {
+                order = y.round() + x / c.page.width;
+            } else if y < cap.bbox[1] {
                 order = (cap.bbox[1] / 16.).round() * 16. + x / c.page.width;
             }
             let (title, rect) = layout::captions::title(&c.page, cap, y);
@@ -314,7 +330,5 @@ pub(super) fn extract(
         c.regions.push(r);
         c.pics.retain(|(p, _)| !inside(r, *p));
     }
-    c.rules
-        .retain(|s| !c.regions.iter().any(|r| inside(*r, *s)));
     out
 }

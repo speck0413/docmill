@@ -38,6 +38,7 @@ pub struct Document {
     image_mode: ImageMode,
     markdown_options: MarkdownOptions,
     strict_docling: bool,
+    pdf_labels: std::collections::HashMap<(usize, usize), pdf::LabelRows>,
 }
 #[derive(Default, Debug)]
 pub struct Page {

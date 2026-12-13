@@ -60,6 +60,18 @@ pub(super) fn note(t: &str) -> bool {
         .is_some_and(|(n, _)| n.parse::<u16>().is_ok())
 }
 
+// A note aligned with the last rule of a table is outside a plot
+// immediately below it. Its marker and body can be separate PDF runs.
+pub(in crate::pdf) fn table_note(c: &Canvas, p: &Cell) -> bool {
+    note(&p.text)
+        && c.rules.iter().any(|&[x, t, r, b]| {
+            (t - b).abs() < 0.5
+                && (x - p.bbox[0]).abs() < 1.
+                && r - x > 30.
+                && (0.0..14.).contains(&(p.bbox[1] - b))
+        })
+}
+
 // Printed number + italic title above a graphic, common with document
 // templates that give the number its own heading style.
 pub(super) fn combine(page: &mut Page) {

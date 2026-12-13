@@ -7,7 +7,7 @@ mod font;
 #[cfg(feature = "full")]
 mod heron;
 mod layout;
-pub(crate) use layout::figure_labels;
+pub(crate) type LabelRows = Vec<Vec<(String, [f32; 4])>>;
 #[cfg(feature = "full")]
 mod post;
 #[cfg(feature = "full")]
@@ -112,6 +112,7 @@ struct Canvas {
     regions: Vec<[f32; 4]>,
     diagonals: Vec<[f32; 4]>,
     marks: Vec<[f32; 4]>,
+    last_rotation: i8,
     calls: usize,
     decoded: usize,
 }
@@ -149,16 +150,50 @@ impl<'a> Engine<'a> {
         let bbox = mask.unwrap_or_else(|| tr.rect(0., s.rise - s.size * 0.18, width, s.size));
         let size = mask.map_or(size, |r| (r[3] - r[1]) / 0.72);
         if !t.is_empty() && size > 0. && bbox.iter().all(|v| v.is_finite()) {
-            if let Some(last) = c.page.cells.last_mut()
-                && last.font == f.name
-                && (last.size - size).abs() < 0.01
-                && (last.bbox[1] - bbox[1]).abs() < 0.1
-                && (last.bbox[2] - bbox[0]).abs() < size * 0.13
+            // Rotate the baseline, not the text. Group adjacent glyphs
+            // in drawing order before horizontal line detection can
+            // mistake the top of a y-axis legend for its first letter.
+            let rotation = if tr.0[0].abs() < tr.0[1].abs() * 0.01 {
+                tr.0[1].signum() as i8
+            } else {
+                0
+            };
+            let previous = std::mem::replace(&mut c.last_rotation, rotation);
+            if rotation == previous
+                && let Some(last) = c.page.cells.last_mut()
             {
-                last.text += &t;
-                last.bbox[2] = bbox[2];
-                tm.shift(width, 0.);
-                return;
+                let [l, top, r, b] = last.bbox;
+                if rotation != 0 {
+                    let gap = if rotation < 0 {
+                        top - bbox[3]
+                    } else {
+                        bbox[1] - b
+                    };
+                    let em = size.max(last.size);
+                    let offset = (bbox[0] + bbox[2] - l - r) / 2.;
+                    if (-0.14 * em..0.4 * em).contains(&gap)
+                        && offset.abs() < em * 0.55
+                        && size.min(last.size) > em * 0.55
+                    {
+                        if gap > em * 0.14 && !last.text.ends_with(' ') && !t.starts_with(' ') {
+                            last.text.push(' ');
+                        }
+                        last.text += &t;
+                        last.bbox = figures::union(last.bbox, bbox);
+                        last.size = em;
+                        tm.shift(width, 0.);
+                        return;
+                    }
+                } else if last.font == f.name
+                    && (last.size - size).abs() < 0.01
+                    && (top - bbox[1]).abs() < 0.1
+                    && (r - bbox[0]).abs() < size * 0.13
+                {
+                    last.text += &t;
+                    last.bbox[2] = bbox[2];
+                    tm.shift(width, 0.);
+                    return;
+                }
             }
             c.page.cells.push(Cell {
                 text: t,
