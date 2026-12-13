@@ -51,28 +51,41 @@ fn pixels(x: &T, f: impl FnOnce(&[f32]) -> Vec<f32>) -> Result<Vec<f32>> {
     let (a, b) = l.contiguous_offsets().unwrap();
     Ok(f(&s.as_slice::<f32>()?[a..b]))
 }
-pub(super) fn patches(x: &T, stride: usize) -> Result<T> {
+// Materialize at most roughly 8 MiB of im2col data per worker.
+// Each strip borrows the same padded input, including its halo. Output
+// rows remain contiguous so the following layer needs no permutation.
+pub(super) fn convolution(x: &T, stride: usize, linear: impl Fn(&T) -> Result<T>) -> Result<T> {
     let (n, c) = x.dims2()?;
     let w = n.isqrt();
     let out = w / stride;
-    let data = pixels(x, |src| {
-        let mut v = Vec::with_capacity(out * out * 9 * c);
+    let padded = pixels(x, |src| {
         let mut padded = vec![0.; (w + 2) * (w + 2) * c];
         for (y, row) in src.chunks_exact(w * c).enumerate() {
             let i = ((y + 1) * (w + 2) + 1) * c;
-            padded[i..i + w * c].copy_from_slice(row)
+            padded[i..i + w * c].copy_from_slice(row);
         }
-        for y in 0..out {
+        padded
+    })?;
+    let step = (2_097_152 / (out * 9 * c)).max(1);
+    let mut strips = vec![];
+    for start in (0..out).step_by(step) {
+        let end = out.min(start + step);
+        let mut data = Vec::with_capacity((end - start) * out * 9 * c);
+        for y in start..end {
             for col in 0..out {
                 for k in 0..3 {
                     let i = ((y * stride + k) * (w + 2) + col * stride) * c;
-                    v.extend_from_slice(&padded[i..i + 3 * c])
+                    data.extend_from_slice(&padded[i..i + 3 * c]);
                 }
             }
         }
-        v
-    })?;
-    T::from_vec(data, (out * out, 9 * c), &Cpu)
+        let strip = linear(&T::from_vec(data, ((end - start) * out, 9 * c), &Cpu)?)?;
+        if start == 0 && end == out {
+            return Ok(strip);
+        }
+        strips.push(strip);
+    }
+    T::cat(&strips, 0)
 }
 pub(super) fn pool(x: &T, max: bool) -> Result<T> {
     let (n, c) = x.dims2()?;
@@ -143,7 +156,7 @@ impl Model {
         if self.w(p, "weight").dim(1)? == x.dim(1)? {
             self.linear(x, p)
         } else {
-            self.linear(&patches(x, stride)?, p)
+            convolution(x, stride, |t| self.linear(t, p))
         }
     }
     fn backbone(&self, mut x: T) -> Result<Vec<T>> {

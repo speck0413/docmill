@@ -1,6 +1,6 @@
 //! TableFormer 04_rs. The two checkpoints share the same tensor names
 //! and vocabulary but use different numbers of transformer layers.
-use super::heron::{patches, pool};
+use super::heron::{convolution, pool};
 use candle_core::{Device::Cpu, Result, Tensor as T};
 use candle_nn::ops::{layer_norm, sigmoid, softmax_last_dim};
 use std::{collections::HashMap, sync::OnceLock};
@@ -44,6 +44,7 @@ fn rectangular_span() {
     assert!(structure(&[5, 6, 9, 7, 5, 9]).is_none());
 }
 
+type Heads = (Vec<[f32; 4]>, Vec<[f32; 3]>);
 type Prediction = (Vec<usize>, Vec<[f32; 4]>, Vec<[f32; 3]>);
 struct Model(HashMap<String, T>);
 const TAG: &str = "_tag_transformer";
@@ -112,10 +113,8 @@ impl Model {
             } else {
                 x.clone()
             };
-            let h = self
-                .linear(&patches(&x, step)?, &format!("{q}.conv1"))?
-                .relu()?;
-            x = (self.linear(&patches(&h, 1)?, &format!("{q}.conv2"))? + skip)?.relu()?;
+            let h = convolution(&x, step, |t| self.linear(t, &format!("{q}.conv1")))?.relu()?;
+            x = (convolution(&h, 1, |t| self.linear(t, &format!("{q}.conv2")))? + skip)?.relu()?;
         }
         Ok(x)
     }
@@ -288,7 +287,7 @@ impl Model {
         }
         Ok((tags, out, labels))
     }
-    fn boxes(&self, feat: &T, states: &T) -> Result<(Vec<[f32; 4]>, Vec<[f32; 3]>)> {
+    fn boxes(&self, feat: &T, states: &T) -> Result<Heads> {
         let mem = self.block(feat.clone(), &format!("{BOX}._input_filter"), 1)?;
         let lin = |x: &T, k: &str| self.linear(x, &format!("{BOX}._{k}"));
         let h = lin(&mem.mean_keepdim(0)?, "init_h")?;
