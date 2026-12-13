@@ -1,0 +1,338 @@
+//! DoclingDocument 1.13. References are JSON pointers into the typed collections.
+//! Keep one graph for file export, inline formatting and reading order.
+use super::*;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde_json::{Value as V, json};
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum ImageMode {
+    Placeholder,
+    Referenced,
+    Embedded,
+}
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Output {
+    Markdown,
+    Json,
+    Text,
+}
+pub struct DoclingDocument(pub V);
+fn mime(kind: &str) -> &'static str {
+    match kind {
+        "pdf" => "application/pdf",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.template",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "csv" => "text/csv",
+        "tsv" => "text/tab-separated-values",
+        "md" | "markdown" => "text/markdown",
+        _ => "text/html",
+    }
+}
+fn language(name: &str) -> &'static str {
+    if name == "rs" {
+        return "Rust";
+    }
+    "Ada Awk Bash bc C C# C++ CMake COBOL CSS Ceylon Clojure Crystal Cuda Cython D Dart dc Dockerfile DocLang Elixir Erlang FORTRAN Forth Go HTML Haskell Haxe Java JavaScript JSON Julia Kotlin Lisp Lua Matlab MoonScript Nim OCaml ObjectiveC Octave PHP Pascal Perl Prolog Python Racket Ruby Rust SML SQL Scala Scheme Swift Tikz TypeScript VisualBasic XML YAML".split_whitespace().find(|l|l.eq_ignore_ascii_case(name)).unwrap_or("unknown")
+}
+fn floating(item: &mut V) {
+    for key in ["captions", "references", "footnotes"] {
+        if item.get(key).is_none() {
+            item[key] = json!([])
+        }
+    }
+}
+fn props(run: &Run, item: &mut V) {
+    if run.bold || run.italic || run.strike {
+        item["formatting"] = json!({"bold":run.bold,"italic":run.italic,"underline":false,"strikethrough":run.strike,"script":"baseline"});
+    }
+    if let Some(url) = &run.link {
+        item["hyperlink"] = json!(url)
+    }
+}
+fn text_item(label: &str, t: &str) -> V {
+    json!({"label":label,"text":t,"orig":t,"prov":[]})
+}
+impl DoclingDocument {
+    fn push(&mut self, parent: &str, collection: &str, mut item: V) -> String {
+        let path = format!(
+            "#/{collection}/{}",
+            self.0[collection].as_array().unwrap().len()
+        );
+        item["self_ref"] = json!(path);
+        item["parent"] = json!({"$ref":parent});
+        item["children"] = json!([]);
+        if item.get("content_layer").is_none() {
+            item["content_layer"] = json!("body")
+        }
+        self.0.pointer_mut(&parent[1..]).unwrap()["children"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"$ref":path}));
+        self.0[collection].as_array_mut().unwrap().push(item);
+        path
+    }
+    fn group(&mut self, parent: &str, label: &str, name: &str) -> String {
+        self.push(parent, "groups", json!({"label":label,"name":name}))
+    }
+    fn inline(&mut self, parent: &str, runs: &[Run]) -> String {
+        let group = self.group(parent, "inline", "inline");
+        for run in runs {
+            let mut item = text_item(if run.code { "code" } else { "text" }, &run.text);
+            if run.code {
+                floating(&mut item);
+                item["code_language"] = json!("unknown")
+            }
+            props(run, &mut item);
+            self.push(&group, "texts", item);
+        }
+        group
+    }
+    fn table(&mut self, parent: &str, block: &Block, mut item: V) -> String {
+        let (rows, cols, heads) = match block {
+            Block::Table(g) => (g.len(), g.iter().map(Vec::len).max().unwrap_or(0), 1),
+            Block::RichTable(g, h) => (g.len(), g.iter().map(Vec::len).max().unwrap_or(0), *h),
+            _ => unreachable!(),
+        };
+        item["label"] = json!("table");
+        floating(&mut item);
+        let path = self.push(parent, "tables", item);
+        let mut cells = vec![];
+        for i in 0..rows {
+            for j in 0..cols {
+                let mut reference = None;
+                let value = match block {
+                    Block::Table(g) => g[i].get(j).cloned().unwrap_or_default(),
+                    Block::RichTable(g, _) => {
+                        let runs = g[i].get(j).map_or(&[][..], Vec::as_slice);
+                        if runs
+                            .iter()
+                            .any(|r| r.bold || r.link.is_some() || r.italic || r.code || r.strike)
+                        {
+                            reference = Some(self.inline(&path, runs))
+                        }
+                        runs.iter().map(|r| r.text.as_str()).collect()
+                    }
+                    _ => unreachable!(),
+                };
+                let mut cell = json!({"row_span":1,"col_span":1,"start_row_offset_idx":i,"end_row_offset_idx":i+1,"start_col_offset_idx":j,"end_col_offset_idx":j+1,"text":value,"column_header":i<heads,"row_header":false,"row_section":false,"fillable":false});
+                if let Some(r) = reference {
+                    cell["ref"] = json!({"$ref":r})
+                }
+                cells.push(cell)
+            }
+        }
+        let mut data = json!({"num_rows":rows,"num_cols":cols});
+        data["table_cells"] = V::Array(cells);
+        self.0.pointer_mut(&path[1..]).unwrap()["data"] = data;
+        path
+    }
+    fn page(&mut self, doc: &Document, page: &Page, mode: ImageMode, dir: &Path) {
+        let mut root = "#/body".to_owned();
+        if let Some(n) = page.number {
+            self.0["pages"][n.to_string()] =
+                json!({"page_no":n,"size":{"width":page.width,"height":page.height}});
+            match doc.kind.as_str() {
+                "pptx" => root = self.group(&root, "chapter", &format!("slide-{}", n - 1)),
+                "xlsx" => root = self.group(&root, "sheet", &page.name),
+                _ => {}
+            }
+        }
+        let mut lists: Vec<(String, String)> = vec![];
+        let mut sections: Vec<(usize, String)> = vec![];
+        let mut caption = None;
+        for (idx, b) in page.blocks.iter().enumerate() {
+            if let Block::Heading(level, _) = b {
+                while sections.last().is_some_and(|(l, _)| l >= level) {
+                    sections.pop();
+                }
+            }
+            let mut parent = sections.last().map_or(&root, |s| &s.1).clone();
+            let mut runs = None;
+            let mut item = match b {
+                Block::Heading(1, t) => text_item("title", t),
+                Block::Heading(n, t) => {
+                    let mut v = text_item("section_header", t);
+                    v["level"] = json!(n.saturating_sub(1).clamp(1, 100));
+                    v
+                }
+                Block::Caption(t) => text_item("caption", t),
+                Block::Text(t) => text_item("text", t),
+                Block::Furniture(header, t) => {
+                    let mut v = text_item(
+                        if *header {
+                            "page_header"
+                        } else {
+                            "page_footer"
+                        },
+                        t,
+                    );
+                    v["content_layer"] = json!("furniture");
+                    parent = root.clone();
+                    v
+                }
+                Block::Inline(r) => {
+                    self.inline(&parent, r);
+                    lists.clear();
+                    continue;
+                }
+                Block::Code(lang, t) => {
+                    let mut v = text_item("code", t);
+                    floating(&mut v);
+                    v["code_language"] = json!(language(lang));
+                    v
+                }
+                Block::List { depth, marker, .. } | Block::RichList(depth, marker, _) => {
+                    let depth = (*depth).min(lists.len()).min(64);
+                    lists.truncate(depth + 1);
+                    if lists.len() == depth {
+                        let owner = lists.last().map_or(&parent, |p| &p.1);
+                        lists.push((self.group(owner, "list", "list"), String::new()));
+                    }
+                    parent = lists[depth].0.clone();
+                    let mut v = match b {
+                        Block::List { text, .. } => text_item("list_item", text),
+                        Block::RichList(_, _, r) => {
+                            if r.len() == 1 && !r[0].code {
+                                let mut v = text_item("list_item", &r[0].text);
+                                props(&r[0], &mut v);
+                                v
+                            } else {
+                                runs = Some(r);
+                                text_item("list_item", "")
+                            }
+                        }
+                        _ => unreachable!(),
+                    };
+                    v["enumerated"] = json!(marker.starts_with(char::is_numeric));
+                    v["marker"] = json!(marker);
+                    v
+                }
+                _ => json!({"prov":[]}),
+            };
+            if doc.kind == "pdf"
+                && let Some(t) = item["text"]
+                    .as_str()
+                    .and_then(|t| t.strip_prefix('['))
+                    .and_then(|t| t.strip_suffix(')'))
+                && let Some((label, url)) = t.split_once("](")
+                && !url.contains("](")
+            {
+                let (label, url) = (json!(label), json!(url));
+                item["text"] = label.clone();
+                item["orig"] = label;
+                item["hyperlink"] = url;
+            }
+            if let Some(n) = page.number {
+                let len = item["text"].as_str().unwrap_or("").chars().count();
+                let [l, t, r, bot] =
+                    page.bounds
+                        .get(idx)
+                        .copied()
+                        .unwrap_or([0., 0., page.width, page.height]);
+                item["prov"] = json!([{"page_no":n,"bbox":{"l":l,"t":t,"r":r,"b":bot,"coord_origin":"TOPLEFT"},"charspan":[0,len]}]);
+            }
+            if !matches!(b, Block::List { .. } | Block::RichList(..)) {
+                lists.clear()
+            }
+            let floating_block = matches!(
+                b,
+                Block::Table(_) | Block::RichTable(..) | Block::Picture(_) | Block::MissingPicture
+            );
+            if floating_block && let Some(c) = caption.take() {
+                item["captions"] = json!([{"$ref":c}])
+            }
+            let path = match b {
+                Block::Table(_) | Block::RichTable(..) => self.table(&parent, b, item),
+                Block::Picture(_) | Block::MissingPicture => {
+                    item["label"] = json!("picture");
+                    floating(&mut item);
+                    item["annotations"] = json!([]);
+                    if let Block::Picture(i) = b
+                        && mode != ImageMode::Placeholder
+                    {
+                        let a = &doc.assets[*i];
+                        let uri = if mode == ImageMode::Embedded {
+                            format!("data:image/png;base64,{}", STANDARD.encode(&a.png))
+                        } else {
+                            dir.join(&a.path).to_string_lossy().replace('\\', "/")
+                        };
+                        item["image"] = json!({"mimetype":"image/png","dpi":if doc.kind=="pdf"{144}else{72},"size":{"width":a.width,"height":a.height},"uri":uri})
+                    }
+                    self.push(&parent, "pictures", item)
+                }
+                _ => self.push(&parent, "texts", item),
+            };
+            if let Some(r) = runs {
+                self.inline(&path, r);
+            }
+            if let Some(list) = lists.last_mut() {
+                list.1 = path.clone()
+            }
+            if let Block::Heading(n, _) = b {
+                sections.push((*n, path.clone()))
+            }
+            caption = matches!(b, Block::Caption(_)).then_some(path);
+        }
+    }
+}
+impl Document {
+    pub fn model(&self, mode: ImageMode) -> DoclingDocument {
+        self.model_at(mode, Path::new(""))
+    }
+    fn model_at(&self, mode: ImageMode, dir: &Path) -> DoclingDocument {
+        let root = |layer| json!({"self_ref":format!("#/{layer}"),"children":[],"content_layer":layer,"name":"_root_","label":"unspecified"});
+        let mut m = DoclingDocument(
+            json!({"schema_name":"DoclingDocument","version":"1.13.0","name":self.name,"origin":{"mimetype":mime(&self.kind),"filename":self.filename,"binary_hash":self.hash},"body":root("body"),"furniture":root("furniture"),"groups":[],"texts":[],"pictures":[],"tables":[],"key_value_items":[],"form_items":[],"pages":{}}),
+        );
+        for page in &self.pages {
+            m.page(self, page, mode, dir)
+        }
+        m
+    }
+    pub fn to_markdown(&self) -> String {
+        self.markdown(ImageMode::Placeholder)
+    }
+    pub fn markdown(&self, mode: ImageMode) -> String {
+        self.model(mode).markdown(mode)
+    }
+    pub fn to_json(&self, mode: ImageMode) -> String {
+        self.model(mode).json()
+    }
+    pub fn to_text(&self) -> String {
+        self.model(ImageMode::Placeholder).text()
+    }
+    pub fn write(&self, dir: impl AsRef<Path>) -> Result<PathBuf> {
+        self.save(dir, Output::Markdown, ImageMode::Referenced)
+    }
+    pub fn save(&self, dir: impl AsRef<Path>, format: Output, mode: ImageMode) -> Result<PathBuf> {
+        let dir = dir.as_ref();
+        fs::create_dir_all(dir)?;
+        if mode == ImageMode::Referenced && format != Output::Text {
+            fs::create_dir_all(dir.join(format!("{}_artifacts", self.name)))?;
+            for a in &self.assets {
+                fs::write(dir.join(&a.path), &a.png)?
+            }
+        }
+        let model = self.model_at(
+            if format == Output::Text {
+                ImageMode::Placeholder
+            } else {
+                mode
+            },
+            if dir.is_absolute() {
+                dir
+            } else {
+                Path::new("")
+            },
+        );
+        let (ext, data) = match format {
+            Output::Markdown => ("md", model.markdown(mode)),
+            Output::Json => ("json", model.json()),
+            Output::Text => ("txt", model.text()),
+        };
+        let path = dir.join(format!("{}.{ext}", self.name));
+        fs::write(&path, data)?;
+        Ok(path)
+    }
+}

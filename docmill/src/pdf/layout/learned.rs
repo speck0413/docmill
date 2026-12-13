@@ -11,7 +11,7 @@ fn text(page: &Page, reg: &Cluster) -> String {
             .collect(),
     ) {
         let p = flatten(&row);
-        let mut t = escape(&p.t);
+        let mut t = p.t.clone();
         if let Some(url) = p.link {
             t = format!(
                 "[{t}]({})",
@@ -279,6 +279,11 @@ pub(super) fn assemble(d: &mut Document, c: &mut Canvas, pdf: &RenderPdf, base: 
     {
         return false;
     }
+    let furniture = clusters
+        .iter()
+        .filter(|r| matches!(r.label, Header | Footer))
+        .map(|r| (Block::Furniture(r.label == Header, text(page, r)), r.rect))
+        .collect::<Vec<_>>();
     arrange(&mut clusters, page, &c.rules);
     let matched = captions(&clusters);
     let mut skip = vec![false; clusters.len()];
@@ -286,7 +291,7 @@ pub(super) fn assemble(d: &mut Document, c: &mut Canvas, pdf: &RenderPdf, base: 
         skip[i] = true
     }
     let mut image = None;
-    let mut items = vec![];
+    let (mut items, mut bounds): (Vec<_>, Vec<_>) = furniture.into_iter().unzip();
     for (i, r) in clusters.iter().enumerate() {
         if skip[i] {
             continue;
@@ -308,9 +313,6 @@ pub(super) fn assemble(d: &mut Document, c: &mut Canvas, pdf: &RenderPdf, base: 
                     continue;
                 };
                 blocks.push(d.image(Some(crop)));
-                if let Some(b) = figures::quote(r.cells.iter().map(|&j| &page.cells[j])) {
-                    blocks.push(b)
-                }
             }
             Table | Index => blocks.extend(table(c, r, base)),
             Code => {
@@ -361,6 +363,13 @@ pub(super) fn assemble(d: &mut Document, c: &mut Canvas, pdf: &RenderPdf, base: 
                 skip[i + 1 + offset] = true;
             }
         }
+        for b in &blocks {
+            bounds.push(if matches!(b, Block::Caption(_)) {
+                matched[i].map_or(r.rect, |j| clusters[j].rect)
+            } else {
+                r.rect
+            });
+        }
         items.extend(blocks);
     }
     for (rect, b) in c.pics.drain(..) {
@@ -368,9 +377,11 @@ pub(super) fn assemble(d: &mut Document, c: &mut Canvas, pdf: &RenderPdf, base: 
             .iter()
             .any(|p| p.label == Picture && figures::inside(p.rect, rect))
         {
+            bounds.push(rect);
             items.push(b);
         }
     }
+    c.page.bounds = bounds;
     c.page.blocks = items;
     true
 }

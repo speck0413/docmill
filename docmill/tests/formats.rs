@@ -26,11 +26,11 @@ fn html_semantics() {
 fn markdown_structure() {
     let m = read(
         "md",
-        "Intro\n\n## Top\n\n2. step\n\n```rs\nx_y\n```\n\n|a|b|\n|---|---|\n|1|2|",
+        "Intro\n\n## Top\n\n2. step\n\n```rust\nx_y\n```\n\n|a|b|\n|---|---|\n|1|2|",
     )
     .to_markdown();
     assert!(
-        m.starts_with("Intro\n\n## Top\n\n2. step\n\n```rs\nx_y\n```\n\n|   a"),
+        m.starts_with("Intro\n\n## Top\n\n2. step\n\n```rust\nx_y\n```\n\n|   a"),
         "{m}"
     );
 }
@@ -41,7 +41,7 @@ fn asset() {
         "<figure><img src='data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='><figcaption>Tiny</figcaption></figure>",
     );
     assert!(d.assets[0].png.starts_with(b"\x89PNG"));
-    assert!(d.to_markdown().starts_with("Tiny\n\n![Image]("));
+    assert!(d.to_markdown().starts_with("Tiny\n\n<!-- image -->"));
 }
 #[test]
 fn nested_style_and_definition_link() {
@@ -60,7 +60,7 @@ fn local_image_output() {
     assert_eq!(doc.assets.len(), 1);
     assert_eq!(doc.warnings.len(), 1);
     let m = std::fs::read_to_string(&p).unwrap();
-    assert!(m.contains("Test%20A_assets/image_000000.png"));
+    assert!(m.contains("Test%20A_artifacts/image_000000_"));
     assert!(p.parent().unwrap().join(&doc.assets[0].path).exists());
     std::fs::remove_dir_all(dir).unwrap()
 }

@@ -233,18 +233,6 @@ pub(super) fn crop(img: &image::RgbImage, [x, y, u, v]: Rect) -> Option<image::D
             .into()
     })
 }
-pub(super) fn quote<'a>(cells: impl Iterator<Item = &'a Cell>) -> Option<Block> {
-    let labels = cells
-        .map(|p| words(&p.text))
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>();
-    (!labels.is_empty()).then(|| {
-        Block::Text(format!(
-            "> [text in figure, from the PDF: {}]",
-            escape(&labels.join(" · "))
-        ))
-    })
-}
 pub(super) fn extract(
     d: &mut Document,
     c: &mut Canvas,
@@ -325,12 +313,14 @@ pub(super) fn extract(
                     c.regions.push(p.bbox);
                 }
             }
-            out.push((order, Block::Caption(escape(&title))));
+            out.push((order, Block::Caption(title)));
+        }
+        for cell in &c.page.cells {
+            if caption(cell) && inside(r, cell.bbox) && cap.is_none_or(|c| c.bbox != cell.bbox) {
+                out.push((order, Block::Caption(words(&cell.text))))
+            }
         }
         out.push((order, d.image(Some(crop))));
-        if let Some(b) = quote(c.page.cells.iter().filter(|p| inside(r, p.bbox))) {
-            out.push((order, b))
-        }
         c.regions.push(r);
         c.pics.retain(|(p, _)| !inside(r, *p));
     }

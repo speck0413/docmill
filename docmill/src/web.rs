@@ -16,51 +16,109 @@ fn select(s: &str) -> Selector {
 fn raw(e: El) -> String {
     e.text().collect::<String>().replace('\u{a0}', " ")
 }
-fn inline(e: El) -> String {
-    let mut s = String::new();
+// Normalize each text node before coalescing adjacent runs with identical style.
+// A line break at a style boundary is whitespace, one within a run is hard.
+fn append(runs: &mut Vec<Run>, style: &Run, t: &str) {
+    if t.is_empty() {
+        return;
+    }
+    if let Some(r) = runs.last_mut()
+        && r.bold == style.bold
+        && r.italic == style.italic
+        && r.strike == style.strike
+        && r.code == style.code
+        && r.link == style.link
+    {
+        r.text += t
+    } else {
+        runs.push(Run {
+            text: t.into(),
+            ..style.clone()
+        })
+    }
+}
+fn node_text(runs: &mut Vec<Run>, style: &Run, t: &str) {
+    if t.trim().is_empty() && t.contains('\n') {
+        return;
+    }
+    let mut out = String::new();
+    for c in t.chars() {
+        if c.is_whitespace() {
+            if !out.ends_with(' ') {
+                out.push(' ')
+            }
+        } else {
+            out.push(if matches!(c, '—' | '–') { '-' } else { c })
+        }
+    }
+    append(runs, style, &out)
+}
+fn collect(e: El, mut style: Run, runs: &mut Vec<Run>) {
+    match e.value().name() {
+        "br" => {
+            append(runs, &style, "\n");
+            return;
+        }
+        "code" | "kbd" | "samp" => style.code = true,
+        "strong" | "b" => style.bold = true,
+        "em" | "i" | "var" => style.italic = true,
+        "del" | "s" => style.strike = true,
+        "a" => style.link = e.attr("href").map(String::from),
+        "ul" | "ol" | "dl" | "table" | "figure" | "img" | "pre" => return,
+        _ => {}
+    }
     for c in e.children() {
+        if e.value().name() == "dd"
+            && c.value().as_text().is_some_and(|t| t.trim().is_empty())
+            && c.prev_sibling()
+                .and_then(El::wrap)
+                .is_some_and(|a| a.value().name() == "p")
+            && c.next_sibling()
+                .and_then(El::wrap)
+                .is_some_and(|a| a.value().name() == "p")
+        {
+            append(runs, &style, " ")
+        }
         if let Some(t) = c.value().as_text() {
-            s += &escape(t)
+            node_text(runs, &style, t)
         } else if let Some(a) = El::wrap(c)
             && !hidden(a)
         {
-            s += &formatted(a);
+            collect(a, style.clone(), runs)
         }
     }
-    s
 }
-fn formatted(a: El) -> String {
-    match a.value().name() {
-        "br" => "\u{1e}".into(),
-        "code" | "kbd" | "samp" => {
-            let t = raw(a);
-            let f = fence(&t, 1);
-            format!("{f}{t}{f}")
+fn normalized(runs: Vec<Run>) -> Vec<Run> {
+    let mut result: Vec<Run> = vec![];
+    let mut space = false;
+    for mut r in runs {
+        if r.text.trim().is_empty() {
+            space = true;
+            continue;
         }
-        "strong" | "b" => {
-            let t = inline(a);
-            let t = t.trim();
-            if t.starts_with("**") && t.ends_with("**") {
-                t.into()
+        let leading = space || r.text.starts_with(char::is_whitespace);
+        space = r.text.ends_with(char::is_whitespace);
+        r.text = r.text.trim().replace(" \n", "\n").replace("\n ", "\n");
+        if leading && let Some(last) = result.last_mut() {
+            if !last.code {
+                last.text.push(' ')
+            } else if !r.code {
+                r.text.insert(0, ' ')
             } else {
-                format!("**{t}**")
+                result.push(Run {
+                    text: " ".into(),
+                    ..Default::default()
+                })
             }
         }
-        "em" | "i" | "var" => format!("*{}*", inline(a).trim()),
-        "del" | "s" => format!("~~{}~~", inline(a).trim()),
-        "q" => format!("“{}”", inline(a)),
-        "a" if a.attr("href").is_some() => format!(
-            "[{}]({})",
-            inline(a).trim(),
-            a.attr("href").unwrap().replace(' ', "%20")
-        ),
-        "ul" | "ol" | "dl" | "table" | "figure" | "img" | "pre" => "".into(),
-        "p" | "div" => format!(" {} ", inline(a)),
-        _ => inline(a),
+        result.push(r)
     }
+    result
 }
-fn clean(s: &str) -> String {
-    words(s).replace('\u{1e}', "  \n").replace(['—', '–'], "-")
+fn inline(e: El) -> Vec<Run> {
+    let mut runs = vec![];
+    collect(e, Run::default(), &mut runs);
+    normalized(runs)
 }
 fn image_bytes(src: &str, path: Option<&Path>) -> Option<Vec<u8>> {
     if src.starts_with("data:image/") {
@@ -77,7 +135,7 @@ fn image_bytes(src: &str, path: Option<&Path>) -> Option<Vec<u8>> {
     }
 }
 fn grid(e: El) -> Result<Block> {
-    let mut rows: Vec<Vec<Option<String>>> = vec![];
+    let mut rows: Vec<Vec<Option<Vec<Run>>>> = vec![];
     let mut heads = 0;
     let mut total = 0;
     for (i, tr) in e
@@ -111,8 +169,8 @@ fn grid(e: El) -> Result<Block> {
             while rows[i].get(j).is_some_and(Option::is_some) {
                 j += 1
             }
-            let text = clean(&inline(cell));
-            total += w * h * (text.len() + 32);
+            let text = inline(cell);
+            total += w * h * (text.iter().map(|r| r.text.len() + 80).sum::<usize>() + 32);
             anyhow::ensure!(
                 total < 128_000_000 && rows.len() * (j + w) < 4_000_000,
                 "oversized table"
@@ -129,26 +187,11 @@ fn grid(e: El) -> Result<Block> {
             heads += 1
         }
     }
-    let mut rows: Vec<Vec<String>> = rows
+    let rows = rows
         .into_iter()
         .map(|r| r.into_iter().map(Option::unwrap_or_default).collect())
         .collect();
-    if heads > 1 {
-        let header = (0..rows[..heads].iter().map(Vec::len).max().unwrap())
-            .map(|j| {
-                let mut v: Vec<_> = rows[..heads]
-                    .iter()
-                    .filter_map(|r| r.get(j))
-                    .map(String::as_str)
-                    .filter(|s| !s.is_empty())
-                    .collect();
-                v.dedup();
-                v.join(" - ")
-            })
-            .collect();
-        rows.splice(..heads, [header]);
-    }
-    Ok(Block::Table(rows))
+    Ok(Block::RichTable(rows, heads))
 }
 struct Walk<'a> {
     doc: &'a mut Document,
@@ -156,11 +199,10 @@ struct Walk<'a> {
     blocks: Vec<Block>,
 }
 impl Walk<'_> {
-    fn flush(&mut self, s: &mut String) {
-        let t = clean(s);
-        s.clear();
-        if !t.is_empty() {
-            self.blocks.push(Block::Text(t))
+    fn flush(&mut self, s: &mut Vec<Run>) {
+        let runs = normalized(std::mem::take(s));
+        if !runs.is_empty() {
+            self.blocks.push(Block::Inline(runs))
         }
     }
     fn visit(&mut self, e: El, level: usize) -> Result<()> {
@@ -171,7 +213,7 @@ impl Walk<'_> {
         match tag {
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => self.blocks.push(Block::Heading(
                 (tag.as_bytes()[1] - 48) as usize,
-                clean(&inline(e)),
+                words(&raw(e)),
             )),
             "ol" | "ul" | "dl" => {
                 let mut n = e
@@ -187,25 +229,23 @@ impl Walk<'_> {
                         "-".into()
                     };
                     n = n.saturating_add(1);
-                    let mut text = clean(&inline(item));
-                    if kind == "dt" {
-                        let label = escape(&words(&raw(item)));
-                        text = if let Some(url) = item
-                            .select(&select("a[href]"))
-                            .next()
-                            .and_then(|a| a.attr("href"))
-                        {
-                            format!("[**{label}**]({url})")
-                        } else {
-                            format!("**{label}**")
-                        }
-                    }
-                    if !text.is_empty() {
-                        self.blocks.push(Block::List {
-                            depth,
-                            marker,
-                            text,
-                        })
+                    let definitions = kind == "dd" && item.select(&select("dl")).next().is_some();
+                    let runs = if kind == "dt" {
+                        vec![Run {
+                            text: words(&raw(item)),
+                            bold: true,
+                            link: item
+                                .select(&select("a[href]"))
+                                .next()
+                                .and_then(|a| a.attr("href"))
+                                .map(String::from),
+                            ..Default::default()
+                        }]
+                    } else {
+                        inline(item)
+                    };
+                    if !runs.is_empty() && !definitions {
+                        self.blocks.push(Block::RichList(depth, marker, runs))
                     }
                     for sub in item.select(&select("ol,ul,dl,pre,img,table")) {
                         if sub
@@ -214,7 +254,7 @@ impl Walk<'_> {
                             .find(|x| matches!(x.value().name(), "li" | "dt" | "dd"))
                             == Some(item)
                         {
-                            self.visit(sub, depth + 1)?
+                            self.visit(sub, depth + usize::from(!definitions))?
                         }
                     }
                 }
@@ -224,7 +264,7 @@ impl Walk<'_> {
                     .child_elements()
                     .find(|c| matches!(c.value().name(), "caption" | "figcaption"))
                 {
-                    self.blocks.push(Block::Caption(clean(&inline(c))))
+                    self.blocks.push(Block::Caption(words(&raw(c))))
                 }
                 if tag == "table" {
                     self.blocks.push(grid(e)?)
@@ -242,7 +282,7 @@ impl Walk<'_> {
                     .push(self.doc.picture(b.as_deref().unwrap_or_default()));
             }
             "pre" => {
-                let code = raw(e).trim_matches('\n').to_string();
+                let code = raw(e).trim().to_string();
                 let lang = e
                     .child_elements()
                     .next()
@@ -253,14 +293,14 @@ impl Walk<'_> {
             }
             "input" => {
                 if let Some(t) = e.attr("placeholder") {
-                    self.blocks.push(Block::Text(escape(t)))
+                    self.blocks.push(Block::Text(t.to_owned()))
                 }
             }
             _ => {
-                let mut s = String::new();
+                let mut s = vec![];
                 for c in e.children() {
                     if let Some(t) = c.value().as_text() {
-                        s += &escape(t)
+                        node_text(&mut s, &Run::default(), t)
                     } else if let Some(a) = El::wrap(c)
                         && !hidden(a)
                     {
@@ -288,7 +328,7 @@ impl Walk<'_> {
                                 | "mark"
                         ) && a.select(&select("img")).next().is_none()
                         {
-                            s += &formatted(a);
+                            collect(a, Run::default(), &mut s);
                         } else {
                             self.flush(&mut s);
                             self.visit(a, level)?

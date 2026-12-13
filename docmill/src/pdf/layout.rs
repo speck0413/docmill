@@ -572,7 +572,7 @@ fn flow(rows: Vec<Vec<Part>>, base: f32, out: &mut Vec<Block>) {
                 && (p.size - q.size).abs() < 1.
                 && (p.x - q.x).abs() < base * 2.5
         });
-        let mut t = escape(&p.t);
+        let mut t = p.t.clone();
         if let Some(link) = &p.link {
             t = format!(
                 "[{t}]({})",
@@ -662,6 +662,18 @@ pub(super) fn assemble(d: &mut Document, cs: Vec<Canvas>, pdf: Option<&RenderPdf
         let mut placed = figures::extract(d, &mut c, pdf);
         let mut page = c.page;
         placed.extend(c.pics.into_iter().map(|(r, b)| (r[1], b)));
+        for cell in &page.cells {
+            let y = cell.bbox[1] / page.height;
+            if !(0.078..0.92).contains(&y)
+                && margins
+                    .get(&signature(cell, y))
+                    .is_some_and(|n| *n >= 3 && n * 5 > count)
+            {
+                page.blocks
+                    .push(Block::Furniture(y < 0.5, cell.text.clone()));
+                page.bounds.push(cell.bbox);
+            }
+        }
         let mut parts: Vec<_> = page
             .cells
             .iter()
@@ -714,7 +726,12 @@ fn compact_assets(d: &mut Document) {
         if let Block::Picture(i) = b {
             let mut a = old[*i].take().expect("unique PDF asset per paint");
             *i = d.assets.len();
-            a.path = format!("{}_assets/image_{:06}.png", d.name, *i);
+            a.path = format!(
+                "{}_artifacts/image_{:06}_{}",
+                d.name,
+                *i,
+                a.path.rsplit('_').next().unwrap()
+            );
             d.assets.push(a);
         }
     }

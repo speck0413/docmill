@@ -8,7 +8,11 @@ use std::{
 mod office;
 mod pdf;
 pub use pdf::render_page;
+mod model;
+mod serialize;
 mod web;
+pub use model::{DoclingDocument, ImageMode, Output};
+use sha2::{Digest, Sha256};
 
 #[derive(Default, Debug)]
 pub struct Document {
@@ -16,6 +20,9 @@ pub struct Document {
     pub assets: Vec<Asset>,
     pub warnings: Vec<String>,
     name: String,
+    kind: String,
+    filename: String,
+    hash: u64,
 }
 #[derive(Default, Debug)]
 pub struct Page {
@@ -24,6 +31,7 @@ pub struct Page {
     pub width: f32,
     pub height: f32,
     pub cells: Vec<Cell>,
+    pub bounds: Vec<[f32; 4]>,
     pub blocks: Vec<Block>,
     pub no_text: bool,
 }
@@ -38,11 +46,25 @@ pub struct Cell {
 #[derive(Debug)]
 pub struct Asset {
     pub path: String,
+    pub width: u32,
+    pub height: u32,
     pub png: Vec<u8>,
 }
-/// Inline formatting in text-bearing blocks is already Markdown.
+#[derive(Default, Debug, Clone, PartialEq)]
+pub struct Run {
+    pub text: String,
+    pub bold: bool,
+    pub italic: bool,
+    pub strike: bool,
+    pub code: bool,
+    pub link: Option<String>,
+}
 #[derive(Debug)]
 pub enum Block {
+    Inline(Vec<Run>),
+    RichList(usize, String, Vec<Run>),
+    Furniture(bool, String),
+    RichTable(Vec<Vec<Vec<Run>>>, usize),
     Heading(usize, String),
     Text(String),
     Caption(String),
@@ -80,6 +102,12 @@ fn load(ext: &str, data: &[u8], path: Option<&Path>) -> Result<Document> {
         ..Default::default()
     };
     let kind = ext.trim_start_matches('.').to_ascii_lowercase();
+    d.filename = path
+        .and_then(Path::file_name)
+        .and_then(|s| s.to_str())
+        .map_or_else(|| format!("document.{kind}"), String::from);
+    d.hash = u64::from_be_bytes(Sha256::digest(data)[24..].try_into().unwrap());
+    d.kind = kind.clone();
     match kind.as_str() {
         "pdf" => pdf::read(&mut d, data)?,
         "docx" | "pptx" | "xlsx" => office::read(&mut d, data, &kind)?,
@@ -127,18 +155,25 @@ fn load(ext: &str, data: &[u8], path: Option<&Path>) -> Result<Document> {
     Ok(d)
 }
 pub(crate) fn escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('_', "\\_")
-}
-fn uri(s: &str) -> String {
-    s.replace('%', "%25")
-        .replace(' ', "%20")
-        .replace('#', "%23")
-        .replace('(', "%28")
-        .replace(')', "%29")
-        .replace('?', "%3F")
+    let mut out = String::new();
+    let mut image_end = 0;
+    for (i, c) in s.char_indices() {
+        if c == '!'
+            && s[i..].starts_with("![")
+            && let Some((_, url)) = s[i..].lines().next().unwrap().split_once("](")
+            && let Some((_, suffix)) = url.split_once(')')
+        {
+            image_end = i + s[i..].lines().next().unwrap().len() - suffix.len();
+        }
+        match c {
+            '_' if i >= image_end && !s[..i].ends_with('\\') => out += "\\_",
+            '&' => out += "&amp;",
+            '<' => out += "&lt;",
+            '>' => out += "&gt;",
+            _ => out.push(c),
+        }
+    }
+    out
 }
 pub(crate) fn words(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -149,71 +184,24 @@ impl Document {
     }
     fn image(&mut self, img: Option<image::DynamicImage>) -> Block {
         let mut png = Cursor::new(Vec::new());
-        if img.is_none_or(|i| i.write_to(&mut png, image::ImageFormat::Png).is_err()) {
+        let Some(img) = img.filter(|i| i.write_to(&mut png, image::ImageFormat::Png).is_ok())
+        else {
             self.warnings
                 .push("unavailable or unsupported image".into());
             return Block::MissingPicture;
-        }
+        };
+        let hash: String = Sha256::digest(img.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         let i = self.assets.len();
         self.assets.push(Asset {
-            path: format!("{}_assets/image_{i:06}.png", self.name),
+            width: img.width(),
+            height: img.height(),
+            path: format!("{}_artifacts/image_{i:06}_{hash}.png", self.name),
             png: png.into_inner(),
         });
         Block::Picture(i)
-    }
-    pub fn write(&self, dir: impl AsRef<Path>) -> Result<PathBuf> {
-        let dir = dir.as_ref();
-        fs::create_dir_all(dir)?;
-        for a in &self.assets {
-            let p = dir.join(&a.path);
-            fs::create_dir_all(p.parent().context("asset path")?)?;
-            fs::write(p, &a.png)?;
-        }
-        let file = dir.join(format!("{}.md", self.name));
-        fs::write(&file, self.to_markdown())?;
-        Ok(file)
-    }
-    pub fn to_markdown(&self) -> String {
-        let mut out = String::new();
-        for page in &self.pages {
-            let mut list = false;
-            if let Some(n) = page.number {
-                if !out.is_empty() {
-                    out.push_str("\n\n")
-                }
-                out.push_str(&format!("<!-- page: {n} -->"))
-            }
-            for b in &page.blocks {
-                let s = match b {
-                    Block::Heading(n, t) => {
-                        format!("{} {}", "#".repeat((*n).clamp(1, 6)), words(t))
-                    }
-                    Block::Text(t) | Block::Caption(t) => t.clone(),
-                    Block::List {
-                        depth,
-                        marker,
-                        text,
-                    } => format!("{}{marker} {text}", "    ".repeat((*depth).min(64))),
-                    Block::Code(lang, t) => {
-                        let f = fence(t, 3);
-                        format!("{f}{lang}\n{t}\n{f}")
-                    }
-                    Block::Table(rows) => table(rows),
-                    Block::Picture(i) => format!("![Image]({})", uri(&self.assets[*i].path)),
-                    Block::MissingPicture => "<!-- image -->".into(),
-                };
-                if s.is_empty() {
-                    continue;
-                }
-                let next = matches!(b, Block::List { .. });
-                if !out.is_empty() {
-                    out.push_str(if list && next { "\n" } else { "\n\n" })
-                }
-                list = next;
-                out.push_str(&s);
-            }
-        }
-        out
     }
 }
 fn fence(s: &str, min: usize) -> String {
@@ -230,12 +218,16 @@ fn table(rows: &[Vec<String>]) -> String {
     }
     let mut widths = vec![0; n];
     let mut right = vec![true; n];
+    let mut present = vec![false; n];
     let mut grid = Vec::new();
     for (i, row) in rows.iter().enumerate() {
         let mut r = vec![String::new(); n];
         for (j, v) in row.iter().enumerate() {
             r[j] = v.trim().replace(['\r', '\n'], " ").replace('|', "&#124;");
-            widths[j] = widths[j].max(r[j].chars().count() + if i == 0 { 2 } else { 0 });
+            widths[j] = widths[j].max(
+                unicode_width::UnicodeWidthStr::width(r[j].as_str()) + if i == 0 { 2 } else { 0 },
+            );
+            present[j] |= i > 0 && !r[j].is_empty();
             if i > 0 && !r[j].is_empty() && r[j].parse::<f64>().is_err() {
                 right[j] = false
             }
@@ -246,8 +238,9 @@ fn table(rows: &[Vec<String>]) -> String {
     for (i, r) in grid.iter().enumerate() {
         let mut line = String::from("|");
         for (j, v) in r.iter().enumerate() {
-            let w = widths[j].max(1);
-            line += &if right[j] && rows.len() > 1 {
+            let w =
+                widths[j] + v.chars().count() - unicode_width::UnicodeWidthStr::width(v.as_str());
+            line += &if right[j] && present[j] {
                 format!(" {v:>w$} |")
             } else {
                 format!(" {v:<w$} |")
@@ -259,7 +252,7 @@ fn table(rows: &[Vec<String>]) -> String {
                 "|{}|",
                 widths
                     .iter()
-                    .map(|w| "-".repeat((*w).max(1) + 2))
+                    .map(|w| "-".repeat(*w + 2))
                     .collect::<Vec<_>>()
                     .join("|")
             ))

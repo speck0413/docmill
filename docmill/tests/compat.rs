@@ -1,38 +1,137 @@
-use docmill::{convert,ImageMode};
-use std::{fs,path::Path};
+use docmill::{ImageMode, convert};
+use std::{fs, path::Path};
 
-fn reference()-> std::path::PathBuf { Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().join("REFERENCE") }
-#[test]
-fn pinned_versions(){
- let root=reference();
- if root.exists(){assert_eq!(fs::read(root.join("docling-raw/VERSIONS.json")).unwrap(),include_bytes!("../../VERSIONS.json"))}
-}
-fn compare(dir:&Path,raw:&Path, failures:&mut Vec<String>){
- for entry in fs::read_dir(dir).unwrap(){
- let path=entry.unwrap().path();
- if path.is_dir(){compare(&path,&raw.join(path.file_name().unwrap()),failures); continue}
- if !matches!(path.extension().and_then(|s|s.to_str()),Some("docx"|"xlsx"|"pptx"|"csv"|"md"|"markdown"|"html"|"htm"))||path.to_string_lossy().ends_with(".docling.md"){continue}
- let d=convert(&path).unwrap();
- for (mode,suffix) in [(ImageMode::Placeholder,"placeholder.md"),(ImageMode::Referenced,"md")]{
- let want=fs::read_to_string(raw.join(path.file_name().unwrap()).with_extension(suffix)).unwrap();
- let got=d.markdown(mode);
- if got!=want {let pos=got.bytes().zip(want.bytes()).position(|(a,b)|a!=b).unwrap_or(got.len().min(want.len())); failures.push(format!("{} {suffix} byte {pos}",path.display()))}
- }
- for asset in &d.assets {assert_eq!(image::image_dimensions(raw.join(&asset.path)).unwrap(),image::load_from_memory(&asset.png).map(|i|(i.width(),i.height())).unwrap())}
- }
+fn reference() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("REFERENCE")
 }
 #[test]
-fn raw_markdown(){
- let root=reference();
- if root.exists(){let mut failures=vec![];compare(&root.join("corpus/docs"),&root.join("docling-raw"),&mut failures);assert!(failures.is_empty(),"{failures:#?}")}
+fn pinned_versions() {
+    let root = reference();
+    if root.exists() {
+        assert_eq!(
+            fs::read(root.join("docling-raw/VERSIONS.json")).unwrap(),
+            include_bytes!("../../VERSIONS.json")
+        )
+    }
+}
+fn compare(dir: &Path, raw: &Path, failures: &mut Vec<String>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            compare(&path, &raw.join(path.file_name().unwrap()), failures);
+            continue;
+        }
+        if !matches!(
+            path.extension().and_then(|s| s.to_str()),
+            Some("docx" | "xlsx" | "pptx" | "csv" | "md" | "markdown" | "html" | "htm")
+        ) || path.to_string_lossy().ends_with(".docling.md")
+        {
+            continue;
+        }
+        let d = convert(&path).unwrap();
+        for (mode, suffix) in [
+            (ImageMode::Placeholder, "placeholder.md"),
+            (ImageMode::Referenced, "md"),
+        ] {
+            let want =
+                fs::read_to_string(raw.join(path.file_name().unwrap()).with_extension(suffix))
+                    .unwrap();
+            let got = d.markdown(mode);
+            if got != want {
+                let pos = got
+                    .bytes()
+                    .zip(want.bytes())
+                    .position(|(a, b)| a != b)
+                    .unwrap_or(got.len().min(want.len()));
+                failures.push(format!("{} {suffix} byte {pos}", path.display()))
+            }
+        }
+        for asset in &d.assets {
+            assert_eq!(
+                image::image_dimensions(raw.join(&asset.path)).unwrap(),
+                image::load_from_memory(&asset.png)
+                    .map(|i| (i.width(), i.height()))
+                    .unwrap()
+            )
+        }
+    }
 }
 #[test]
-fn repeat_with_assets(){
- let run=||{
- let d=docmill::parse("html",br#"<h1>A_B</h1><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==">"#).unwrap();
- assert_eq!(d.to_markdown(),"# A\\_B\n\n<!-- image -->");
- assert_eq!(d.to_text(),"A_B");
- assert_eq!(d.assets.len(),1);
- (d.markdown(ImageMode::Referenced),d.markdown(ImageMode::Embedded),d.to_json(ImageMode::Embedded),d.assets.into_iter().map(|a|(a.path,a.png)).collect::<Vec<_>>())
- };assert_eq!(run(),run())
+fn raw_markdown() {
+    let root = reference();
+    if root.exists() {
+        let mut failures = vec![];
+        compare(
+            &root.join("corpus/docs"),
+            &root.join("docling-raw"),
+            &mut failures,
+        );
+        assert!(failures.is_empty(), "{failures:#?}")
+    }
+}
+#[test]
+fn repeat_with_assets() {
+    let run = || {
+        let d=docmill::parse("html",br#"<h1>A_B</h1><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==">"#).unwrap();
+        assert_eq!(d.to_markdown(), "# A\\_B\n\n<!-- image -->");
+        assert_eq!(d.to_text(), "A_B");
+        assert_eq!(d.assets.len(), 1);
+        (
+            d.markdown(ImageMode::Referenced),
+            d.markdown(ImageMode::Embedded),
+            d.to_json(ImageMode::Embedded),
+            d.assets
+                .into_iter()
+                .map(|a| (a.path, a.png))
+                .collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(run(), run())
+}
+
+fn replay(dir: &Path, failures: &mut Vec<String>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            replay(&path, failures);
+            continue;
+        }
+        if path.extension().is_none_or(|s| s != "json")
+            || !path.with_extension("placeholder.md").exists()
+        {
+            continue;
+        }
+        let model = docmill::DoclingDocument(
+            serde_json::from_reader(std::io::BufReader::new(fs::File::open(&path).unwrap()))
+                .unwrap(),
+        );
+        let got = model.markdown(ImageMode::Placeholder);
+        let want = fs::read_to_string(path.with_extension("placeholder.md")).unwrap();
+        if got != want {
+            let pos = got
+                .bytes()
+                .zip(want.bytes())
+                .position(|(a, b)| a != b)
+                .unwrap_or(got.len().min(want.len()));
+            failures.push(format!(
+                "{} byte {pos}, line {}",
+                path.display(),
+                got[..got.floor_char_boundary(pos)].lines().count() + 1
+            ))
+        }
+    }
+}
+#[test]
+fn replay_docling_graph() {
+    let root = reference();
+    if root.exists() {
+        let mut failures = vec![];
+        replay(&root.join("docling-raw"), &mut failures);
+        assert!(failures.is_empty(), "{failures:#?}")
+    }
 }

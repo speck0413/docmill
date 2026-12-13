@@ -39,7 +39,7 @@ fn text_state_and_images() {
     );
     let m = d.to_markdown();
     assert!(
-        m.contains("cost €") && m.contains("<!-- page: 2 -->"),
+        m.contains("cost €") && !m.contains("<!-- page:") && d.pages[1].number == Some(2),
         "{m}"
     );
     assert!(d.pages[1].no_text && !d.warnings.is_empty());
@@ -185,8 +185,12 @@ fn vector_crop_matches_page_and_owns_labels() {
     let d = parse("pdf", &bytes).unwrap();
     let m = d.to_markdown();
     assert_eq!(d.assets.len(), 1, "{m}");
-    assert!(m.contains("text in figure, from the PDF: Axis") && m.contains("Body"));
-    assert!(m.find("Figure 1. Results").unwrap() < m.find("![Image]").unwrap());
+    assert!(
+        !m.contains("text in figure")
+            && d.pages[0].cells.iter().any(|c| c.text == "Axis")
+            && m.contains("Body")
+    );
+    assert!(m.find("Figure 1. Results").unwrap() < m.find("<!-- image -->").unwrap());
     let crop = image::load_from_memory(&d.assets[0].png).unwrap().to_rgb8();
     assert!((350..410).contains(&crop.width()));
     assert!(crop.pixels().any(|p| p.0 == [255, 0, 0]));
@@ -207,7 +211,7 @@ fn mixed_figure_uses_one_asset() {
     let d = parse("pdf", &b).unwrap();
     let m = d.to_markdown();
     assert_eq!(d.assets.len(), 1, "{m}");
-    assert_eq!(m.matches("![").count(), 1);
+    assert_eq!(m.matches("<!-- image -->").count(), 1);
     assert!(m.contains("Afterwards") && m.contains("Annotations"));
     let crop = image::load_from_memory(&d.assets[0].png).unwrap().to_rgb8();
     assert!(crop.width() > 300 && crop.height() > 260);

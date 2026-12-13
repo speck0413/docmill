@@ -16,7 +16,7 @@ fn word() {
         "<document><body><p><pStyle val='Heading1'/><r><t>Intro</t></r></p><p><numPr><ilvl val='1'/><numId val='3'/></numPr><r><b/><t>Bold</t></r></p><tbl><tr><tc><p><r><t>A_B</t></r></p></tc></tr></tbl></body></document>",
     )]);
     let m = parse("docx", &bytes).unwrap().to_markdown();
-    assert!(m.starts_with("## Intro\n\n    - **Bold**\n\n| A_B"), "{m}")
+    assert!(m.starts_with("## Intro\n\n- **Bold**\n\n| A_B"), "{m}")
 }
 #[test]
 fn slides() {
@@ -34,10 +34,7 @@ fn slides() {
             "<sld><sp><ph type='title'/><p><r><t>One</t></r></p></sp><sp><ph/><p><r><t>Two</t></r></p></sp></sld>",
         ),
     ]);
-    assert_eq!(
-        parse("pptx", &b).unwrap().to_markdown(),
-        "<!-- page: 1 -->\n\n# One\n\n- Two"
-    )
+    assert_eq!(parse("pptx", &b).unwrap().to_markdown(), "# One\n\n- Two")
 }
 #[test]
 fn sheet() {

@@ -91,42 +91,38 @@ fn pictures(d: &mut Document, z: &mut Parts, rels: &Links, p: &mut Page, n: Node
         p.blocks.push(d.picture(&b));
     }
 }
-fn rich(n: Node, rels: &Links) -> String {
-    let mut s = String::new();
+fn rich(n: Node, rels: &Links) -> Vec<Run> {
+    let mut s = Vec::new();
     for r in n.descendants().filter(|x| x.has_tag_name("r")) {
         let t = text(r);
-        if t.trim().is_empty() {
-            s += &t;
-            continue;
-        }
+
         let on = |tag| {
             find(r, tag).is_some_and(|a| !matches!(attr(a, "val"), "0" | "false"))
                 || attr(r, "b") == "1" && tag == "b"
                 || prop(r, "rPr", tag) == "1"
         };
-        let mut v = escape(t.trim());
-        if on("b") {
-            v = format!("**{v}**")
-        }
-        if on("i") {
-            v = format!("*{v}*")
-        }
         let id = r
             .ancestors()
             .find(|a| a.has_tag_name("hyperlink"))
             .map_or(prop(r, "hlinkClick", "id"), |a| attr(a, "id"));
-        if let Some(url) = rels.get(id) {
-            v = format!("[{v}]({url})")
+        if !t.is_empty() {
+            s.push(Run {
+                text: t,
+                bold: on("b"),
+                italic: on("i"),
+                strike: on("strike"),
+                link: rels.get(id).cloned(),
+                code: false,
+            })
         }
-        s += &t[..t.len() - t.trim_start().len()];
-        s += &v;
-        s += &t[t.trim_end().len()..];
     }
-    if s.is_empty() {
-        escape(&text(n))
-    } else {
-        s.trim().into()
+    if s.is_empty() && !text(n).is_empty() {
+        s.push(Run {
+            text: text(n),
+            ..Default::default()
+        })
     }
+    s
 }
 fn table(n: Node) -> Block {
     let mut grid: Vec<Vec<String>> = vec![];
@@ -191,7 +187,8 @@ fn word(d: &mut Document, z: &mut Parts) -> Result<()> {
             .map_or(id, |x| val(x, "name"))
             .to_lowercase()
             .replace(' ', "");
-        let t = rich(n, &rels);
+        let runs = rich(n, &rels);
+        let t: String = runs.iter().map(|r| r.text.as_str()).collect();
         if !t.is_empty() {
             let num = find(n, "numPr").or_else(|| style.and_then(|x| find(x, "numPr")));
             let level = name
@@ -240,13 +237,9 @@ fn word(d: &mut Document, z: &mut Parts) -> Result<()> {
                 } else {
                     "-".into()
                 };
-                Block::List {
-                    depth,
-                    marker,
-                    text: t,
-                }
+                Block::RichList(depth, marker, runs)
             } else {
-                Block::Text(t)
+                Block::Inline(runs)
             })
         }
         pictures(d, z, &rels, &mut p, n)
@@ -267,7 +260,8 @@ fn slide(d: &mut Document, z: &mut Parts, rels: &Links, p: &mut Page, root: Node
                 let kind = prop(n, "ph", "type");
                 let mut i = 0;
                 for para in n.descendants().filter(|x| x.has_tag_name("p")) {
-                    let t = rich(para, rels);
+                    let runs = rich(para, rels);
+                    let t: String = runs.iter().map(|r| r.text.as_str()).collect();
                     let depth = prop(para, "pPr", "lvl").parse().unwrap_or(0);
                     let ordered = find(para, "buAutoNum").is_some();
                     if matches!(kind, "title" | "ctrTitle") {
@@ -280,13 +274,13 @@ fn slide(d: &mut Document, z: &mut Parts, rels: &Links, p: &mut Page, root: Node
                             || ph.is_some() && matches!(kind, "" | "body" | "obj"))
                     {
                         i += 1;
-                        p.blocks.push(Block::List {
+                        p.blocks.push(Block::RichList(
                             depth,
-                            marker: if ordered { format!("{i}.") } else { "-".into() },
-                            text: t,
-                        })
+                            if ordered { format!("{i}.") } else { "-".into() },
+                            runs,
+                        ))
                     } else if !t.is_empty() {
-                        p.blocks.push(Block::Text(t))
+                        p.blocks.push(Block::Inline(runs))
                     }
                 }
             }
@@ -331,6 +325,10 @@ fn sheet(p: &mut Page, root: Node, shared: &[String]) -> Result<()> {
         if !t.is_empty() {
             cells.insert(pos, t);
         }
+    }
+    for &(row, col) in cells.keys() {
+        p.width = p.width.max(col as f32);
+        p.height = p.height.max(row as f32)
     }
     for r in root.descendants().filter(|x| x.has_tag_name("mergeCell")) {
         if let Some((start, end)) = attr(r, "ref").split_once(':')
@@ -424,6 +422,8 @@ pub fn read(d: &mut Document, data: &[u8], kind: &str) -> Result<()> {
             ..Default::default()
         };
         if slides {
+            p.width = prop(doc.root(), "sldSz", "cx").parse().unwrap_or(0.);
+            p.height = prop(doc.root(), "sldSz", "cy").parse().unwrap_or(0.);
             slide(d, &mut z, &rels, &mut p, part.root())
         } else {
             sheet(&mut p, part.root(), &shared)?;
