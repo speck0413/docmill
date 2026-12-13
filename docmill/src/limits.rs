@@ -64,3 +64,48 @@ impl Document {
         Ok(())
     }
 }
+
+impl Document {
+    // Check the source values without rendering the document or allocating
+    // another copy of the JSON graph. HTML character references, for instance,
+    // can introduce a replacement character *after* byte decoding.
+    pub(crate) fn validate_text(&self) -> Result<()> {
+        fn bad(t: &str) -> bool {
+            t.contains(char::REPLACEMENT_CHARACTER)
+        }
+        fn runs(r: &[crate::Run]) -> bool {
+            r.iter()
+                .any(|v| bad(&v.text) || v.link.as_deref().is_some_and(bad))
+        }
+        let block = |b: &Block| match b {
+            Block::Inline(r) | Block::RichHeading(_, r) => runs(r),
+            Block::RichList(_, m, r) => bad(m) || runs(r),
+            Block::Furniture(_, t)
+            | Block::Heading(_, t)
+            | Block::Text(t)
+            | Block::Caption(t)
+            | Block::Footnote(t) => bad(t),
+            Block::Code(m, t)
+            | Block::List {
+                marker: m, text: t, ..
+            } => bad(m) || bad(t),
+            Block::Table(g) => g.iter().flatten().any(|v| bad(v)),
+            Block::RichTable(g, _) => g.iter().flatten().any(|v| runs(&v.runs)),
+            Block::Picture(_) | Block::MissingPicture => false,
+        };
+        if bad(&self.filename)
+            || self.pages.iter().any(|p| {
+                bad(&p.name)
+                    || p.blocks.iter().any(block)
+                    || p.cells.iter().any(|c| {
+                        bad(&c.text) || bad(&c.font) || c.hyperlink.as_deref().is_some_and(bad)
+                    })
+            })
+        {
+            return Err(Error::Parse(
+                "replacement character U+FFFD in decoded text".into(),
+            ));
+        }
+        Ok(())
+    }
+}

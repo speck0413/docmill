@@ -98,6 +98,7 @@ struct Engine<'a> {
     doc: &'a Pdf,
     fonts: HashMap<usize, Font<'a>>,
     references: font::bitmap::Cache,
+    maps: font::cid::Cache,
     output: &'a mut Document,
 }
 #[derive(Default)]
@@ -115,6 +116,8 @@ struct Canvas {
     last_rotation: i8,
     calls: usize,
     decoded: usize,
+    unmapped: usize,
+    glyphs: usize,
 }
 fn resource<'a>(d: &'a Pdf, r: &'a Dict, kind: &[u8], id: &Obj) -> Option<&'a Obj> {
     get(d, get(d, r, kind)?.as_dict().ok()?, id.as_name().ok()?)
@@ -122,6 +125,8 @@ fn resource<'a>(d: &'a Pdf, r: &'a Dict, kind: &[u8], id: &Obj) -> Option<&'a Ob
 impl<'a> Engine<'a> {
     fn show(&self, c: &mut Canvas, s: State, tm: &mut Matrix, mut bytes: &[u8]) {
         let Some(f) = self.fonts.get(&s.font) else {
+            c.glyphs += bytes.len();
+            c.unmapped += bytes.len();
             return;
         };
         let tr = s.ctm.concat(*tm);
@@ -148,7 +153,17 @@ impl<'a> Engine<'a> {
             }
             let space = if n == 1 && bytes[0] == 32 { s.word } else { 0. };
             width += (w * s.size / 1000. + s.spacing + space) * s.scale;
-            t += &v;
+            c.glyphs += 1;
+            if v.contains(char::REPLACEMENT_CHARACTER) {
+                c.unmapped += 1;
+                // Keep an explicit gap. Deleting an unknown sign or point
+                // between two digits could otherwise invent a different value.
+                if !t.ends_with("[?]") {
+                    t.push_str("[?]");
+                }
+            } else {
+                t += &v;
+            }
             bytes = &bytes[n..]
         }
         t.retain(|c| !c.is_control() || c.is_whitespace());
@@ -257,9 +272,9 @@ impl<'a> Engine<'a> {
                         resource(self.doc, r, b"Font", &v[0]).and_then(|o| o.as_dict().ok())
                     {
                         s.font = std::ptr::from_ref(f) as usize;
-                        self.fonts
-                            .entry(s.font)
-                            .or_insert_with(|| Font::new(self.doc, f, &self.references));
+                        self.fonts.entry(s.font).or_insert_with(|| {
+                            Font::new(self.doc, f, &self.references, &mut self.maps)
+                        });
                     }
                 }
                 "Tm" if v.len() == 6 => {
@@ -546,6 +561,7 @@ pub fn read(out: &mut Document, data: &[u8], options: &Options) -> Result<()> {
         doc: &doc,
         fonts: HashMap::new(),
         references: Default::default(),
+        maps: Default::default(),
         output: out,
     };
     let mut canvases = vec![];
@@ -627,10 +643,24 @@ pub fn read(out: &mut Document, data: &[u8], options: &Options) -> Result<()> {
                 }
             }
         }
+        if c.unmapped > 0 {
+            if c.unmapped * 2 >= c.glyphs {
+                return Err(Error::UndecodablePage {
+                    page: page_no as usize,
+                    unmapped: c.unmapped,
+                    total: c.glyphs,
+                }
+                .into());
+            }
+            engine.output.warnings.push(format!(
+                "page {page_no}: {} of {} glyphs could not be decoded, check the original page",
+                c.unmapped, c.glyphs,
+            ));
+        }
         c.page.no_text = c.page.cells.iter().all(|v| v.text.trim().is_empty());
         if c.page.no_text {
             engine.output.warnings.push(format!(
-                "page {page_no}: no extractable text (possibly scanned or blank)"
+                "page {page_no}: no text layer (possibly scanned, outlined or blank)"
             ))
         }
         canvases.push(c)

@@ -298,3 +298,12 @@ mod tests {
         assert!(cases.values().map(Vec::len).sum::<usize>() >= 60);
     }
 }
+
+#[cfg(test)]
+#[test]
+fn unreadable_subset_is_never_a_silent_success() {
+    let e = convert_bytes(&generate::undecodable(), "subset.pdf", &Options::default())
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("page 1") && e.contains("glyph"), "{e}");
+}

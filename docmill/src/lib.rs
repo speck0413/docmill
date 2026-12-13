@@ -195,6 +195,7 @@ fn load(
         }
         _ => return Err(Error::UnsupportedFormat(kind.to_owned()).into()),
     }
+    d.validate_text()?;
     d.validate_tables()?;
     if single {
         options.completed(1, 1)?

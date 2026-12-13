@@ -1,5 +1,6 @@
 use super::*;
 pub(super) mod bitmap;
+pub(super) mod cid;
 use hayro_cmap::{BfString, CMap};
 use lopdf::Encoding;
 use skrifa::{
@@ -10,10 +11,7 @@ use std::collections::HashSet;
 const SUPERSCRIPT: [char; 10] = ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'];
 
 fn unicode_map(doc: &Pdf, f: &Dict) -> Option<CMap> {
-    get(doc, f, b"ToUnicode")
-        .and_then(|o| o.as_stream().ok())
-        .and_then(|st| st.get_plain_content_with_limit(16 << 20).ok())
-        .and_then(|b| CMap::parse(&b, |_| None))
+    cid::read(doc, get(doc, f, b"ToUnicode")?)
 }
 fn descendant<'a>(doc: &'a Pdf, f: &'a Dict) -> Option<&'a Dict> {
     get(doc, f, b"DescendantFonts")
@@ -28,6 +26,9 @@ fn identity_font(doc: &Pdf, metrics: &Dict) -> Option<Vec<u8>> {
     {
         return None;
     }
+    truetype(doc, metrics)
+}
+fn truetype(doc: &Pdf, metrics: &Dict) -> Option<Vec<u8>> {
     let font = get(doc, metrics, b"FontDescriptor")?.as_dict().ok()?;
     let bytes = get(doc, font, b"FontFile2")?
         .as_stream()
@@ -106,15 +107,18 @@ pub(super) struct Font<'a> {
     cmap: Option<CMap>,
     raised: HashSet<u32>,
     base: Option<Encoding<'a>>,
-    cid: bool,
+    decoder: Option<cid::Decoder<'a>>,
     symbolic: bool,
     symbol_ids: bool,
     widths: HashMap<u32, f32>,
     default: f32,
 }
 impl<'a> Font<'a> {
-    pub fn new(doc: &'a Pdf, f: &'a Dict, cache: &bitmap::Cache) -> Self {
-        let name = String::from_utf8_lossy(name(f, b"BaseFont")).into_owned();
+    pub fn new(doc: &'a Pdf, f: &'a Dict, cache: &bitmap::Cache, maps: &mut cid::Cache) -> Self {
+        let raw = name(f, b"BaseFont");
+        let name = std::str::from_utf8(raw)
+            .map(str::to_owned)
+            .unwrap_or_else(|_| encoding_rs::WINDOWS_1252.decode(raw).0.into_owned());
         let cid = name_of(f) == b"Type0";
         // A ToUnicode map overrides the font's glyph encoding, including WinAnsi.
         // Read the forward map directly. Adjacent bfchar entries can map to
@@ -213,67 +217,54 @@ impl<'a> Font<'a> {
             raised,
             cmap,
             base,
-            cid,
+            decoder: cid.then(|| cid::Decoder::new(doc, f, metrics, maps)),
             widths,
             default,
         }
     }
     pub fn glyph(&self, b: &[u8], reflected: bool) -> (usize, String, f32) {
-        let mut n = if self.cid { 2.min(b.len()) } else { 1 };
-        let mut mapped = None;
-        if let Some(m) = &self.cmap {
-            let mut key = 0;
-            for (i, &c) in b.iter().take(4).enumerate() {
-                key = (key << 8) + u32::from(c);
-                let len = (i + 1) as u8;
-                let ranges = m.codespace_ranges();
-                if !(ranges.is_empty() && i + 1 == n
-                    || ranges
-                        .iter()
-                        .any(|r| r.byte_len() == len && (r.low()..=r.high()).contains(&key)))
-                {
-                    continue;
+        let (n, key, id) = self.decoder.as_ref().map_or_else(
+            || (1, u32::from(b[0]), u32::from(b[0])),
+            |decoder| decoder.code(b),
+        );
+        let mapped = self
+            .cmap
+            .as_ref()
+            .and_then(|m| m.lookup_bf_string(key))
+            .or_else(|| self.decoder.as_ref()?.fallback(id))
+            .map(|s| match s {
+                BfString::String(s) => s,
+                BfString::Char(c @ '0'..='9') if self.raised.contains(&key) => {
+                    SUPERSCRIPT[c as usize - '0' as usize].to_string()
                 }
-                n = i + 1;
-                mapped = m.lookup_bf_string(key).map(|s| match s {
-                    BfString::String(s) => s,
-                    BfString::Char(c @ '0'..='9') if self.raised.contains(&key) => {
-                        SUPERSCRIPT[c as usize - '0' as usize].to_string()
+                // Some Identity-H subsets copy the ANSI code into
+                // ToUnicode. Check the Symbol glyph and width too.
+                BfString::Char('¼')
+                    if key == 125
+                        && self.name.ends_with("SymbolMT")
+                        && self.widths.get(&key) == Some(&1000.) =>
+                {
+                    "…".into()
+                }
+                BfString::Char('-')
+                    if key == 16
+                        && self.name.ends_with("SymbolMT")
+                        && self.widths.get(&key) == Some(&549.) =>
+                {
+                    "−".into()
+                }
+                // Windows Symbol often uses a private-use mapping
+                // even with ToUnicode. Other fonts keep their PUA.
+                BfString::Char(c @ '\u{f020}'..='\u{f0ff}') if self.name.ends_with("SymbolMT") => {
+                    match c {
+                        '\u{f06d}' => 'µ',
+                        _ => symbol(c as u8).unwrap_or(c),
                     }
-                    // Some Identity-H subsets copy the ANSI code into
-                    // ToUnicode. Check the Symbol glyph and width too.
-                    BfString::Char('¼')
-                        if key == 125
-                            && self.name.ends_with("SymbolMT")
-                            && self.widths.get(&key) == Some(&1000.) =>
-                    {
-                        "…".into()
-                    }
-                    BfString::Char('-')
-                        if key == 16
-                            && self.name.ends_with("SymbolMT")
-                            && self.widths.get(&key) == Some(&549.) =>
-                    {
-                        "−".into()
-                    }
-                    // Windows Symbol often uses a private-use mapping
-                    // even with ToUnicode. Other fonts keep their PUA.
-                    BfString::Char(c @ '\u{f020}'..='\u{f0ff}')
-                        if self.name.ends_with("SymbolMT") =>
-                    {
-                        match c {
-                            '\u{f06d}' => 'µ',
-                            _ => symbol(c as u8).unwrap_or(c),
-                        }
-                        .to_string()
-                    }
-                    BfString::Char(c) => c.to_string(),
-                });
-                break;
-            }
-        }
+                    .to_string()
+                }
+                BfString::Char(c) => c.to_string(),
+            });
         let bytes = &b[..n];
-        let id = bytes.iter().fold(0u32, |v, x| (v << 8) + u32::from(*x));
         let s = mapped
             .or_else(|| {
                 if self.symbol_ids {
@@ -296,14 +287,14 @@ impl<'a> Font<'a> {
                     .filter(|s| !s.is_empty())
             })
             .unwrap_or_else(|| {
-                if self.cid {
+                if self.decoder.is_some() {
                     "�".into()
                 } else {
                     encoding_rs::WINDOWS_1252.decode(bytes).0.into_owned()
                 }
             });
         let width = self.widths.get(&id).copied().unwrap_or_else(|| {
-            if self.cid || !self.widths.is_empty() {
+            if self.decoder.is_some() || !self.widths.is_empty() {
                 return self.default;
             }
             if self.name.contains("Courier") {

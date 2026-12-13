@@ -68,6 +68,13 @@ impl Picture {
 pub fn pages(doc: &Document, selected: &BTreeSet<usize>) -> BTreeMap<usize, Page> {
     let graph = doc.model(ImageMode::Placeholder).0;
     let mut pics = graph["pictures"].as_array().unwrap().iter();
+    let warned = graph["texts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| t["meta"]["docmill__no_text_layer"] == true)
+        .filter_map(|t| t["prov"][0]["page_no"].as_u64())
+        .collect::<BTreeSet<_>>();
     let mut result = BTreeMap::new();
     for (index, page) in doc.pages.iter().enumerate() {
         let n = page.number.unwrap_or(index + 1);
@@ -160,8 +167,7 @@ pub fn pages(doc: &Document, selected: &BTreeSet<usize>) -> BTreeMap<usize, Page
                 .iter()
                 .map(|s| s.matches(char::REPLACEMENT_CHARACTER).count())
                 .sum();
-            out.text_warning = page.no_text
-                && graph["pages"][n.to_string()]["meta"]["docmill__no_text_layer"] == true;
+            out.text_warning = page.no_text && warned.contains(&(n as u64));
             result.insert(n, out);
         }
     }

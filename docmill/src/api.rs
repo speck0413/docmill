@@ -16,8 +16,14 @@ use std::{
 pub enum Error {
     #[error("unsupported file extension {0:?}")]
     UnsupportedFormat(String),
-    #[error("encrypted PDF")]
+    #[error("encrypted PDF (password required to unlock the file)")]
     EncryptedPdf,
+    #[error("page {page}: cannot decode {unmapped} of {total} glyphs, check PDF font mappings")]
+    UndecodablePage {
+        page: usize,
+        unmapped: usize,
+        total: usize,
+    },
     #[error("{limit:?} limit exceeded (maximum {maximum}, received {actual})")]
     TooLarge {
         limit: Limit,

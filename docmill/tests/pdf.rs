@@ -423,6 +423,13 @@ fn reject_encrypted_pdf() {
         d.save_to(&mut out).unwrap();
         let result = docmill::convert_bytes(&out, "encrypted.pdf", &Default::default());
         assert!(
+            result
+                .as_ref()
+                .unwrap_err()
+                .to_string()
+                .contains("password")
+        );
+        assert!(
             matches!(result, Err(docmill::Error::EncryptedPdf)),
             "{result:?}"
         );

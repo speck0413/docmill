@@ -218,7 +218,15 @@ impl DoclingDocument {
                     }
                     text_item("footnote", t)
                 }
-                Block::Text(t) => text_item("text", t),
+                Block::Text(t) => {
+                    let mut v = text_item("text", t);
+                    // PageItem has no metadata field. Keep the signal on a
+                    // page-local text item so Python round-trips preserve it.
+                    if page.no_text && !doc.strict_docling && idx + 1 == page.blocks.len() {
+                        v["meta"] = json!({"docmill__no_text_layer":true});
+                    }
+                    v
+                }
                 Block::Furniture(header, t) => {
                     let mut v = text_item(
                         if *header {

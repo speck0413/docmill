@@ -1047,6 +1047,14 @@ pub(super) fn assemble(
         }
     }
     continuations::carry_headers(&mut d.pages);
+    if !d.strict_docling {
+        for page in d.pages.iter_mut().filter(|p| p.no_text) {
+            let n = page.number.expect("PDF page");
+            page.blocks
+                .push(Block::Text(format!("[Page {n} has no text layer]")));
+            page.bounds.push([0., 0., page.width, page.height]);
+        }
+    }
     compact_assets(d);
     Ok(())
 }
