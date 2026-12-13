@@ -733,3 +733,82 @@ pub(super) fn stacked(p: &mut Plate, r: &mut Rng) {
         p.figure(f);
     }
 }
+
+// Horizontal and stacked component annotations competing on the same
+// baseline, with named components and repeated units.
+pub(super) fn passives(p: &mut Plate, r: &mut Rng) {
+    let mut f = Figure {
+        rect: [58., 138., 553., 538.],
+        ..Default::default()
+    };
+    for k in 0..=3 {
+        p.line(58., 138. + k as f32 * 133., 553., 138. + k as f32 * 133.);
+    }
+    for i in 0..12 {
+        let x = 78. + (i % 4) as f32 * 120.;
+        let y = 204. + (i / 4) as f32 * 133.;
+        let kind = (i + r.int(2)) % 3;
+        p.line(x, y - 66., x, y - 17.);
+        p.line(x, y + 17., x, y + 67.);
+        let (prefix, unit) = match kind {
+            0 => {
+                p.raw(&format!(
+                    "{x} {} m {} {} l {} {} l {} {} l {x} {} l S",
+                    y - 17.,
+                    x - 7.,
+                    y - 9.,
+                    x + 7.,
+                    y - 1.,
+                    x - 7.,
+                    y + 7.,
+                    y + 17.
+                ));
+                ("R", "Ω")
+            }
+            1 => {
+                for d in [-1., 1.] {
+                    p.line(x, y + 17. * d, x, y + 3. * d);
+                    p.line(x - 8., y + 3. * d, x + 8., y + 3. * d);
+                }
+                ("C", "pF")
+            }
+            _ => {
+                for j in 0..4 {
+                    let t = y - 17. + 8.5 * j as f32;
+                    p.raw(&format!(
+                        "{x} {t} m {} {t} {} {} {x} {} c S",
+                        x + 10.,
+                        x + 10.,
+                        t + 8.5,
+                        t + 8.5
+                    ));
+                }
+                ("L", "µH")
+            }
+        };
+        let designator = format!(
+            "{prefix}{}",
+            if i == 0 {
+                "OUT".to_owned()
+            } else {
+                i.to_string()
+            }
+        );
+        let value = format!("{} {unit}", r.int(900) + 10);
+        let sz = p.size.min(10.);
+        p.text(p.font, sz, x + 16., y, &designator);
+        let (dx, dy) = if i % 2 == 0 {
+            (
+                16. + advance(p.font, &designator) * sz + r.range(8., 19.),
+                r.range(-1., 1.),
+            )
+        } else {
+            (16. + r.range(-3., 3.), r.range(12., 23.))
+        };
+        p.text(p.font, sz, x + dx, y + dy, &value);
+        f.links
+            .push(vec!["component".into(), designator.clone(), value.clone()]);
+        f.labels.extend([designator, value]);
+    }
+    p.figure(f);
+}
