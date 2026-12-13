@@ -4,6 +4,16 @@
 
 ### Fixed
 
+- Figure captions set as a separate label run and number ("Figure" then
+  "2-1.") and Chinese "图 N." captions are recognised, and a caption whose
+  title follows on the same line is no longer treated as a bare label.
+- Full build: a numbered caption that the layout model left without a
+  picture gets the drawing next to it, recovered from the linework, and
+  that drawing replaces the text, table and form regions the model read
+  inside it. A ruled frame that holds numbered figures is no longer read
+  as a table.
+- Link underlines and sentences inside a figure frame no longer widen a
+  drawing's crop.
 - Default build: a drawing's crop no longer takes in neighbouring body
   text, captions or numbered headings that are set one word per run, and
   a caption's drawing is recovered across wider blank bands between its

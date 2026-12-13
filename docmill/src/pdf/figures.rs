@@ -19,7 +19,7 @@ pub(super) fn union(a: Rect, b: Rect) -> Rect {
     ]
 }
 pub(super) fn caption(c: &Cell) -> bool {
-    ["Figure ", "Fig. "].iter().any(|s| {
+    ["Figure ", "Fig. ", "图 "].iter().any(|s| {
         c.text.trim().strip_prefix(s).is_some_and(|v| {
             v.starts_with(char::is_numeric)
                 && v.split_whitespace()
@@ -47,6 +47,44 @@ pub(super) fn register(page: &Page, cap: &Cell) -> bool {
         && bits
             .windows(2)
             .all(|w| (w[0].0[1] - w[1].0[1]).abs() < 1. && w[1].1.checked_add(1) == Some(w[0].1))
+}
+
+/// A figure label can be set as its own run, apart from its number.
+/// Join the two so that the caption is recognised as one. A reference
+/// inside a sentence has words before it on the same line.
+pub(super) fn join_labels(cells: &mut Vec<Cell>) {
+    let mut i = 0;
+    while i + 1 < cells.len() {
+        let (a, b) = (&cells[i], &cells[i + 1]);
+        if matches!(a.text.trim(), "Figure" | "Fig." | "图")
+            && b.text.starts_with(|c: char| c.is_ascii_digit())
+            && (a.size - b.size).abs() < a.size * 0.1
+            && (a.bbox[1] - b.bbox[1]).abs() < a.size * 0.3
+            && (a.bbox[3] - a.bbox[1]) < a.size * 1.5
+            && (0.0..a.size * 1.5).contains(&(b.bbox[0] - a.bbox[2]))
+            && !cells.iter().any(|p| {
+                (p.bbox[1] - a.bbox[1]).abs() < a.size * 0.3
+                    && (-a.size * 0.1..a.size * 2.).contains(&(a.bbox[0] - p.bbox[2]))
+                    && !p.text.trim().is_empty()
+            })
+        {
+            let b = cells.remove(i + 1);
+            let a = &mut cells[i];
+            a.text = format!("{} {}", a.text.trim_end(), b.text);
+            a.bbox = union(a.bbox, b.bbox);
+        }
+        i += 1;
+    }
+}
+
+/// A caption that is only "Figure N." on its line, its title set apart.
+pub(super) fn bare(page: &Page, cap: &Cell) -> bool {
+    cap.text.split_whitespace().count() == 2
+        && !page.cells.iter().any(|p| {
+            (p.bbox[1] - cap.bbox[1]).abs() < cap.size * 0.4
+                && (0.0..cap.size * 3.).contains(&(p.bbox[0] - cap.bbox[2]))
+                && !p.text.trim().is_empty()
+        })
 }
 
 /// Mark the cells that belong to a line of running text, a caption or a
@@ -111,13 +149,25 @@ pub(super) fn prose(page: &Page) -> Vec<bool> {
             && n.split('.').all(|d| d.chars().all(|c| c.is_ascii_digit()))
             && word.starts_with(char::is_uppercase)
             && word.chars().filter(|c| c.is_lowercase()).count() >= 3;
-        if titled || heading || chars > 45 && line.len() >= 2 {
+        if titled || heading || chars > 45 {
             for i in line {
                 out[i] = true;
             }
         }
     }
     out
+}
+
+/// A thin rule just under a line of text decorates it, as under a link.
+pub(super) fn underline(c: &Canvas, [l, t, r, b]: Rect) -> bool {
+    b - t < 1.5
+        && c.page.cells.iter().any(|p| {
+            let [x, _, u, v] = p.bbox;
+            (-1.0..p.size * 0.35).contains(&(t - v))
+                && l >= x - 1.
+                && r <= u + 1.
+                && !p.text.trim().is_empty()
+        })
 }
 
 // Vertical package markings can have a larger em than the caption.
@@ -128,7 +178,7 @@ fn upright_label(c: &Cell) -> bool {
 
 /// Largest blank band between two parts of one drawing above its caption.
 const GAP: f32 = 48.;
-fn locate(c: &Canvas, cap: &Cell) -> Option<Rect> {
+pub(super) fn locate(c: &Canvas, cap: &Cell) -> Option<Rect> {
     let [x, y, u, v] = cap.bbox;
     // Separate neighbouring plots before computing vertical connectivity.
     let mid = c.page.width / 2.;
@@ -173,7 +223,7 @@ fn locate(c: &Canvas, cap: &Cell) -> Option<Rect> {
             }
         }
     }
-    if cap.text.split_whitespace().count() == 2 {
+    if bare(&c.page, cap) {
         return c
             .pics
             .iter()
@@ -195,7 +245,7 @@ fn locate(c: &Canvas, cap: &Cell) -> Option<Rect> {
         .enumerate()
         .filter(|&(k, p)| {
             p.bbox[3] < y - 5.
-                && (prose[k]
+                && (prose[k] && p.size >= cap.size * 0.85
                     || layout::captions::numbered(&p.text)
                     || layout::captions::table_note(c, p)
                     || p.size > cap.size + 2. && !upright_label(p)
@@ -210,12 +260,13 @@ fn locate(c: &Canvas, cap: &Cell) -> Option<Rect> {
         .iter()
         .copied()
         .chain(c.pics.iter().map(|p| p.0))
-        .filter(|r| {
+        .filter(|&r| {
             r[0] >= left - 1.
                 && r[2] <= right + 1.
                 && r[1] >= floor - 1.
                 && r[3] <= y + 1.
                 && r[2] - r[0] < c.page.width * 0.94
+                && !underline(c, r)
         })
         .collect();
     marks.sort_by(|a, b| b[3].total_cmp(&a[3]));

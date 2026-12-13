@@ -213,7 +213,7 @@ fn titled(c: &Canvas) -> Option<Regions> {
     }
     caps.into_iter()
         .map(|(i, cap)| {
-            if cap.text.split_whitespace().count() != 2 || register(&c.page, cap) {
+            if !bare(&c.page, cap) || register(&c.page, cap) {
                 return None;
             }
             Some((Some(i), below(c, cap)?))
@@ -257,7 +257,12 @@ fn inset(c: &Canvas, p: &Cell) -> Option<Rect> {
     }
     let [l, t, r, _] = frame?;
     let mut items = c.marks.iter().copied().filter(|&[a, z, b, q]| {
-        a > l + 1. && b < r - 1. && z > t + 1. && q < y && (b - a > 1. || q - z > 1.)
+        a > l + 1.
+            && b < r - 1.
+            && z > t + 1.
+            && q < y
+            && (b - a > 1. || q - z > 1.)
+            && !underline(c, [a, z, b, q])
     });
     let start = items.next()?;
     let mut count = 1;
@@ -268,9 +273,11 @@ fn inset(c: &Canvas, p: &Cell) -> Option<Rect> {
     if count < 6 || rect[2] - rect[0] < 45. || rect[3] - rect[1] < 28. {
         return None;
     }
-    for cell in &c.page.cells {
+    let prose = prose(&c.page);
+    for (k, cell) in c.page.cells.iter().enumerate() {
         let [a, z, b, q] = cell.bbox;
-        if a > l + 1.
+        if !prose[k]
+            && a > l + 1.
             && b < r - 1.
             && z > t
             && q < y

@@ -683,6 +683,7 @@ pub fn read(out: &mut Document, data: &[u8], options: &Options) -> Result<()> {
                 0,
             )
             .with_context(|| format!("page {page_no}"))?;
+        figures::join_labels(&mut c.page.cells);
         for a in doc.get_page_annotations(id).unwrap_or_default() {
             if name_of(a) != b"Link" {
                 continue;

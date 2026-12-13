@@ -200,6 +200,21 @@ fn match_cells(page: &Page, rect: Rect, pred: tableformer::Cells) -> Option<Vec<
 fn physical_tables(c: &mut Canvas) {
     for (_, block, rect) in native_tables(c) {
         let Block::Table(grid) = block else { continue };
+        // A ruled frame around numbered figures is page layout.
+        if c.page
+            .cells
+            .iter()
+            .any(|p| figures::caption(p) && figures::inside(rect, p.bbox))
+            && (c.pics.iter().any(|(p, _)| figures::inside(rect, *p))
+                || c.diagonals
+                    .iter()
+                    .filter(|&&d| figures::inside(rect, d))
+                    .take(3)
+                    .count()
+                    == 3)
+        {
+            continue;
+        }
         // A small grid inside a drawing may be a legend or a title
         // block. Keep the image intact in the absence of table evidence.
         if c.detected.iter().any(|r| {
@@ -605,6 +620,41 @@ pub(super) fn assemble(
                 rect,
             });
         }
+    }
+    // A numbered caption is strong evidence of a drawing next to it.
+    // Where neither the model nor the linework placed one there, recover
+    // the drawing from the ink up to the running text above, and let it
+    // take precedence over the regions the model read inside it.
+    for cap in caps.iter().filter(|p| !figures::register(page, p)) {
+        let [x, y, u, v] = cap.bbox;
+        let attached = visible.iter().any(|r| {
+            let [l, t, w, b] = r.rect;
+            post::LABELS[r.label] == Picture
+                && l < u
+                && x < w
+                && (figures::inside(r.rect, cap.bbox)
+                    || (-cap.size..cap.size * 4.).contains(&(y - b))
+                    || (-cap.size..cap.size * 4.).contains(&(t - v)))
+        });
+        if attached {
+            continue;
+        }
+        let drawn = extra
+            .iter()
+            .find(|e| e.0.is_some_and(|i| std::ptr::eq(&page.cells[i], *cap)))
+            .map(|e| e.1);
+        let Some(rect) = drawn.or_else(|| figures::locate(c, cap)) else {
+            continue;
+        };
+        visible.retain(|r| {
+            matches!(post::LABELS[r.label], Caption | Header | Footer)
+                || post::coverage(r.rect, rect) < 0.5
+        });
+        visible.push(heron::Region {
+            label: post::LABELS.iter().position(|&l| l == Picture).unwrap(),
+            score: 1.,
+            rect,
+        });
     }
     // A detector can include the preceding table's note in a plot.
     // Split at its baseline, retaining the whole printed note.
