@@ -1,4 +1,428 @@
 use super::*;
-pub fn read(_: &mut Document, _: &[u8], _: &str) -> Result<()> {
-    bail!("pending")
+use roxmltree::{Document as Xml, Node};
+use std::{
+    collections::{BTreeMap, HashMap},
+    io::Read,
+};
+type Parts<'a> = zip::ZipArchive<Cursor<&'a [u8]>>;
+type Links = HashMap<String, String>;
+fn bytes(z: &mut Parts, name: &str) -> Result<Vec<u8>> {
+    let mut b = vec![];
+    z.by_name(name)?.take(128 << 20).read_to_end(&mut b)?;
+    Ok(b)
+}
+fn xml(z: &mut Parts, name: &str) -> Result<String> {
+    Ok(String::from_utf8(bytes(z, name)?)?)
+}
+fn attr<'a>(n: Node<'a, '_>, key: &str) -> &'a str {
+    n.attributes()
+        .filter(|a| a.name() == key)
+        .max_by_key(|a| a.namespace().is_some())
+        .map_or("", |a| a.value())
+}
+fn find<'a, 'b>(n: Node<'a, 'b>, tag: &str) -> Option<Node<'a, 'b>> {
+    n.descendants().find(|x| x.has_tag_name(tag))
+}
+fn prop<'a>(n: Node<'a, '_>, tag: &str, k: &str) -> &'a str {
+    find(n, tag).map_or("", |x| attr(x, k))
+}
+fn val<'a>(n: Node<'a, '_>, tag: &str) -> &'a str {
+    prop(n, tag, "val")
+}
+fn text(n: Node) -> String {
+    n.descendants()
+        .filter_map(|x| match x.tag_name().name() {
+            "t" => x.text(),
+            "br" => Some("\n"),
+            "tab" => Some("\t"),
+            _ => None,
+        })
+        .collect()
+}
+fn links(z: &mut Parts, path: &str) -> Links {
+    let (dir, file) = path.rsplit_once('/').unwrap_or(("", path));
+    let mut out = Links::new();
+    if let Ok(s) = xml(z, &format!("{dir}/_rels/{file}.rels"))
+        && let Ok(doc) = Xml::parse(&s)
+    {
+        for rel in doc.descendants().filter(|n| n.has_tag_name("Relationship")) {
+            let target = attr(rel, "Target");
+            let dest = if attr(rel, "TargetMode") == "External" {
+                target.to_string()
+            } else {
+                let mut pieces: Vec<_> = if target.starts_with('/') {
+                    vec![]
+                } else {
+                    dir.split('/').collect()
+                };
+                for p in target.split('/') {
+                    match p {
+                        ".." => {
+                            pieces.pop();
+                        }
+                        "" | "." => {}
+                        _ => pieces.push(p),
+                    }
+                }
+                pieces.join("/")
+            };
+            out.insert(attr(rel, "Id").into(), dest);
+        }
+    }
+    out
+}
+fn pictures(d: &mut Document, z: &mut Parts, rels: &Links, p: &mut Page, n: Node) {
+    for x in n
+        .descendants()
+        .filter(|x| matches!(x.tag_name().name(), "blip" | "imagedata"))
+    {
+        let id = attr(
+            x,
+            if x.has_tag_name("blip") {
+                "embed"
+            } else {
+                "id"
+            },
+        );
+        let b = rels
+            .get(id)
+            .and_then(|s| bytes(z, s).ok())
+            .unwrap_or_default();
+        p.blocks.push(d.picture(&b));
+    }
+}
+fn rich(n: Node, rels: &Links) -> String {
+    let mut s = String::new();
+    for r in n.descendants().filter(|x| x.has_tag_name("r")) {
+        let t = text(r);
+        if t.trim().is_empty() {
+            s += &t;
+            continue;
+        }
+        let on = |tag| {
+            find(r, tag).is_some_and(|a| !matches!(attr(a, "val"), "0" | "false"))
+                || attr(r, "b") == "1" && tag == "b"
+                || prop(r, "rPr", tag) == "1"
+        };
+        let mut v = escape(t.trim());
+        if on("b") {
+            v = format!("**{v}**")
+        }
+        if on("i") {
+            v = format!("*{v}*")
+        }
+        let id = r
+            .ancestors()
+            .find(|a| a.has_tag_name("hyperlink"))
+            .map_or(prop(r, "hlinkClick", "id"), |a| attr(a, "id"));
+        if let Some(url) = rels.get(id) {
+            v = format!("[{v}]({url})")
+        }
+        s += &t[..t.len() - t.trim_start().len()];
+        s += &v;
+        s += &t[t.trim_end().len()..];
+    }
+    if s.is_empty() {
+        escape(&text(n))
+    } else {
+        s.trim().into()
+    }
+}
+fn table(n: Node) -> Block {
+    let mut grid: Vec<Vec<String>> = vec![];
+    for tr in n.children().filter(|x| x.has_tag_name("tr")) {
+        let mut row = vec![];
+        for tc in tr.children().filter(|x| x.has_tag_name("tc")) {
+            let mut t = tc
+                .children()
+                .filter(|x| x.has_tag_name("p"))
+                .map(text)
+                .collect::<Vec<_>>()
+                .join(" ");
+            if t.is_empty() {
+                t = text(tc)
+            }
+            if find(tc, "vMerge").is_some()
+                && val(tc, "vMerge") != "restart"
+                && let Some(v) = grid.last().and_then(|r| r.get(row.len()))
+            {
+                t = v.clone()
+            }
+            let span = val(tc, "gridSpan")
+                .parse::<usize>()
+                .unwrap_or(1)
+                .clamp(1, 256);
+            row.extend(std::iter::repeat_n(t, span));
+        }
+        grid.push(row)
+    }
+    Block::Table(grid)
+}
+fn word(d: &mut Document, z: &mut Parts) -> Result<()> {
+    let file = "word/document.xml";
+    let s = xml(z, file)?;
+    let doc = Xml::parse(&s)?;
+    let rels = links(z, file);
+    let mut p = Page::default();
+    let styles = xml(z, "word/styles.xml").unwrap_or_default();
+    let styles = Xml::parse(&styles).ok();
+    let numbering = xml(z, "word/numbering.xml").unwrap_or_default();
+    let numbering = Xml::parse(&numbering).ok();
+    let mut counters = HashMap::new();
+    let body = find(doc.root(), "body").context("no Word body")?;
+    for n in body.descendants().filter(|x| {
+        matches!(x.tag_name().name(), "p" | "tbl")
+            && !x
+                .ancestors()
+                .skip(1)
+                .any(|a| matches!(a.tag_name().name(), "tbl" | "p"))
+    }) {
+        if n.has_tag_name("tbl") {
+            p.blocks.push(table(n));
+            pictures(d, z, &rels, &mut p, n);
+            continue;
+        }
+        let id = val(n, "pStyle");
+        let style = styles.as_ref().and_then(|s| {
+            s.descendants()
+                .find(|x| x.has_tag_name("style") && attr(*x, "styleId") == id)
+        });
+        let name = style
+            .map_or(id, |x| val(x, "name"))
+            .to_lowercase()
+            .replace(' ', "");
+        let t = rich(n, &rels);
+        if !t.is_empty() {
+            let num = find(n, "numPr").or_else(|| style.and_then(|x| find(x, "numPr")));
+            let level = name
+                .strip_prefix("heading")
+                .and_then(|x| x.parse::<usize>().ok())
+                .or_else(|| {
+                    val(n, "outlineLvl")
+                        .parse::<usize>()
+                        .ok()
+                        .map(|x| x.min(5) + 1)
+                });
+            p.blocks.push(if name == "title" {
+                Block::Heading(1, t)
+            } else if let Some(l) = level {
+                Block::Heading(l.min(5) + 1, t)
+            } else if name == "caption" {
+                Block::Caption(t)
+            } else if num.is_some_and(|x| val(x, "numId") != "0")
+                || name.starts_with("listbullet")
+                || name.starts_with("listnumber")
+            {
+                let num = num.unwrap_or(n);
+                let id = val(num, "numId");
+                let depth = val(num, "ilvl").parse().unwrap_or(0);
+                let ordered = numbering
+                    .as_ref()
+                    .and_then(|doc| {
+                        let a = doc
+                            .descendants()
+                            .find(|x| x.has_tag_name("num") && attr(*x, "numId") == id)?;
+                        let b = doc.descendants().find(|x| {
+                            x.has_tag_name("abstractNum")
+                                && attr(*x, "abstractNumId") == val(a, "abstractNumId")
+                        })?;
+                        b.children()
+                            .find(|x| {
+                                x.has_tag_name("lvl") && attr(*x, "ilvl") == depth.to_string()
+                            })
+                            .map(|x| val(x, "numFmt") != "bullet")
+                    })
+                    .unwrap_or(name.starts_with("listnumber"));
+                let marker = if ordered {
+                    let i = counters.entry((id, depth)).or_insert(0);
+                    *i += 1;
+                    format!("{i}.")
+                } else {
+                    "-".into()
+                };
+                Block::List {
+                    depth,
+                    marker,
+                    text: t,
+                }
+            } else {
+                Block::Text(t)
+            })
+        }
+        pictures(d, z, &rels, &mut p, n)
+    }
+    d.pages.push(p);
+    Ok(())
+}
+fn slide(d: &mut Document, z: &mut Parts, rels: &Links, p: &mut Page, root: Node) {
+    for n in root
+        .descendants()
+        .filter(|x| matches!(x.tag_name().name(), "sp" | "pic" | "tbl"))
+    {
+        match n.tag_name().name() {
+            "pic" => pictures(d, z, rels, p, n),
+            "tbl" => p.blocks.push(table(n)),
+            _ => {
+                let ph = find(n, "ph");
+                let kind = prop(n, "ph", "type");
+                let mut i = 0;
+                for para in n.descendants().filter(|x| x.has_tag_name("p")) {
+                    let t = rich(para, rels);
+                    let depth = prop(para, "pPr", "lvl").parse().unwrap_or(0);
+                    let ordered = find(para, "buAutoNum").is_some();
+                    if matches!(kind, "title" | "ctrTitle") {
+                        if !t.is_empty() {
+                            p.blocks.push(Block::Heading(1, t))
+                        }
+                    } else if find(para, "buNone").is_none()
+                        && (ordered
+                            || find(para, "buChar").is_some()
+                            || ph.is_some() && matches!(kind, "" | "body" | "obj"))
+                    {
+                        i += 1;
+                        p.blocks.push(Block::List {
+                            depth,
+                            marker: if ordered { format!("{i}.") } else { "-".into() },
+                            text: t,
+                        })
+                    } else if !t.is_empty() {
+                        p.blocks.push(Block::Text(t))
+                    }
+                }
+            }
+        }
+    }
+}
+fn coord(s: &str) -> Option<(usize, usize)> {
+    let mut col = 0usize;
+    for c in s.bytes().take_while(u8::is_ascii_alphabetic) {
+        col = col
+            .checked_mul(26)?
+            .checked_add((c.to_ascii_uppercase() - 64) as usize)?
+    }
+    Some((s.trim_start_matches(char::is_alphabetic).parse().ok()?, col))
+}
+fn sheet(p: &mut Page, root: Node, shared: &[String]) -> Result<()> {
+    let mut cells = BTreeMap::new();
+    for c in root.descendants().filter(|x| x.has_tag_name("c")) {
+        let Some(pos) = coord(attr(c, "r")) else {
+            continue;
+        };
+        let v = find(c, "v").and_then(|v| v.text()).unwrap_or("");
+        let t = match attr(c, "t") {
+            "s" => shared
+                .get(v.parse::<usize>()?)
+                .context("shared string index")?
+                .clone(),
+            "inlineStr" => text(c),
+            "b" => if v == "1" { "True" } else { "False" }.into(),
+            _ => v.to_string(),
+        };
+        if !t.is_empty() {
+            cells.insert(pos, t);
+        }
+    }
+    for r in root.descendants().filter(|x| x.has_tag_name("mergeCell")) {
+        if let Some((start, end)) = attr(r, "ref").split_once(':')
+            && let (Some(a), Some(b)) = (coord(start), coord(end))
+            && let Some(t) = cells.get(&a).cloned()
+        {
+            anyhow::ensure!(
+                b.0.saturating_sub(a.0) < 10000 && b.1.saturating_sub(a.1) < 1024,
+                "merge too large"
+            );
+            for i in a.0..=b.0 {
+                for j in a.1..=b.1 {
+                    cells.insert((i, j), t.clone());
+                }
+            }
+        }
+    }
+    // Split at empty rows, then at entirely empty columns.
+    let mut rows = vec![];
+    let mut prev = 0;
+    for &(r, _) in cells.keys() {
+        if prev != r {
+            if r > prev + 1 || rows.is_empty() {
+                rows.push(vec![])
+            }
+            rows.last_mut().unwrap().push(r);
+            prev = r
+        }
+    }
+    for group in rows {
+        let mut cols: Vec<_> = cells
+            .range((group[0], 0)..=(*group.last().unwrap(), usize::MAX))
+            .map(|((_, c), _)| *c)
+            .collect();
+        cols.sort_unstable();
+        cols.dedup();
+        anyhow::ensure!(
+            cols.len() * group.len() < 5_000_000,
+            "sparse sheet too large"
+        );
+        for span in cols.chunk_by(|a, b| *b == *a + 1) {
+            p.blocks.push(Block::Table(
+                group
+                    .iter()
+                    .map(|r| {
+                        span.iter()
+                            .map(|c| cells.remove(&(*r, *c)).unwrap_or_default())
+                            .collect()
+                    })
+                    .collect(),
+            ))
+        }
+    }
+    Ok(())
+}
+pub fn read(d: &mut Document, data: &[u8], kind: &str) -> Result<()> {
+    let mut z = zip::ZipArchive::new(Cursor::new(data))?;
+    if kind == "docx" {
+        return word(d, &mut z);
+    }
+    let slides = kind == "pptx";
+    let (file, tag) = if slides {
+        ("ppt/presentation.xml", "sldId")
+    } else {
+        ("xl/workbook.xml", "sheet")
+    };
+    let main = xml(&mut z, file)?;
+    let doc = Xml::parse(&main)?;
+    let links_main = links(&mut z, file);
+    let mut shared = vec![];
+    if !slides && let Ok(s) = xml(&mut z, "xl/sharedStrings.xml") {
+        shared = Xml::parse(&s)?
+            .descendants()
+            .filter(|n| n.has_tag_name("si"))
+            .map(text)
+            .collect()
+    }
+    for n in doc.descendants().filter(|x| x.has_tag_name(tag)) {
+        let path = links_main
+            .get(attr(n, "id"))
+            .context("missing part relationship")?;
+        let s = xml(&mut z, path)?;
+        let part = Xml::parse(&s)?;
+        let rels = links(&mut z, path);
+        let mut p = Page {
+            number: Some(d.pages.len() + 1),
+            name: attr(n, "name").into(),
+            ..Default::default()
+        };
+        if slides {
+            slide(d, &mut z, &rels, &mut p, part.root())
+        } else {
+            sheet(&mut p, part.root(), &shared)?;
+            for drawing in part.descendants().filter(|x| x.has_tag_name("drawing")) {
+                if let Some(path) = rels.get(attr(drawing, "id")) {
+                    let s = xml(&mut z, path)?;
+                    let r = links(&mut z, path);
+                    pictures(d, &mut z, &r, &mut p, Xml::parse(&s)?.root())
+                }
+            }
+        }
+        d.pages.push(p)
+    }
+    Ok(())
 }

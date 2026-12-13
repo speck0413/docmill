@@ -227,7 +227,8 @@ impl Walk<'_> {
             "pre" => {
                 let code = raw(e).trim_matches('\n').to_string();
                 let lang = e
-                    .child_elements().next()
+                    .child_elements()
+                    .next()
                     .and_then(|c| c.attr("class"))
                     .and_then(|s| s.strip_prefix("language-"))
                     .unwrap_or(if code.starts_with("<?php") { "php" } else { "" });

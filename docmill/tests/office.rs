@@ -1,0 +1,62 @@
+use docmill::parse;
+use std::io::{Cursor, Write};
+fn package(parts: &[(&str, &str)]) -> Vec<u8> {
+    let mut w = zip::ZipWriter::new(Cursor::new(vec![]));
+    for (name, s) in parts {
+        w.start_file(*name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        w.write_all(s.as_bytes()).unwrap()
+    }
+    w.finish().unwrap().into_inner()
+}
+#[test]
+fn word() {
+    let bytes = package(&[(
+        "word/document.xml",
+        "<document><body><p><pStyle val='Heading1'/><r><t>Intro</t></r></p><p><numPr><ilvl val='1'/><numId val='3'/></numPr><r><b/><t>Bold</t></r></p><tbl><tr><tc><p><r><t>A_B</t></r></p></tc></tr></tbl></body></document>",
+    )]);
+    let m = parse("docx", &bytes).unwrap().to_markdown();
+    assert!(m.starts_with("## Intro\n\n    - **Bold**\n\n| A_B"), "{m}")
+}
+#[test]
+fn slides() {
+    let b = package(&[
+        (
+            "ppt/presentation.xml",
+            "<presentation xmlns:r='rel'><sldId id='5' r:id='x'/></presentation>",
+        ),
+        (
+            "ppt/_rels/presentation.xml.rels",
+            "<R><Relationship Id='x' Target='slides/slide7.xml'/></R>",
+        ),
+        (
+            "ppt/slides/slide7.xml",
+            "<sld><sp><ph type='title'/><p><r><t>One</t></r></p></sp><sp><ph/><p><r><t>Two</t></r></p></sp></sld>",
+        ),
+    ]);
+    assert_eq!(
+        parse("pptx", &b).unwrap().to_markdown(),
+        "<!-- page: 1 -->\n\n# One\n\n- Two"
+    )
+}
+#[test]
+fn sheet() {
+    let b = package(&[
+        (
+            "xl/workbook.xml",
+            "<workbook><sheet name='Sales' id='x'/></workbook>",
+        ),
+        (
+            "xl/_rels/workbook.xml.rels",
+            "<R><Relationship Id='x' Target='/xl/worksheets/s.xml'/></R>",
+        ),
+        ("xl/sharedStrings.xml", "<sst><si><t>Title</t></si></sst>"),
+        (
+            "xl/worksheets/s.xml",
+            "<worksheet><row><c r='B1' t='s'><v>0</v></c><c r='C1' t='inlineStr'><is><t>Q</t></is></c></row><row><c r='B2'><v>3</v></c></row></worksheet>",
+        ),
+    ]);
+    let d = parse("xlsx", &b).unwrap();
+    assert_eq!(d.pages[0].name, "Sales");
+    assert!(d.to_markdown().contains("Title"))
+}
