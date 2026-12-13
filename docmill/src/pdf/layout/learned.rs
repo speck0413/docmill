@@ -393,3 +393,87 @@ fn tokens_belong_to_one_span_before_expansion() {
     page.cells.push(cell(20., 80., "orphan"));
     assert!(match_cells(&page, rect, prediction()).is_none());
 }
+
+#[test]
+fn compare_crops() -> anyhow::Result<()> {
+    let Some(root) = std::env::var_os("DOCMILL_CORPUS") else {
+        return Ok(());
+    };
+    let path = std::path::PathBuf::from(root).join("docs/ti/tmp102/vA/tmp102.pdf");
+    if !path.exists() {
+        return Ok(());
+    }
+    let reference = path.with_extension("docling.md");
+    if !reference.is_file() {
+        return Ok(());
+    }
+    let reference = std::fs::read_to_string(reference)?;
+    let pdf = std::fs::read(path)?;
+    let doc = crate::parse("pdf", &pdf)?;
+    let (mut accepted, mut exact, mut total) = (0, 0, 0);
+    let mut ordinals = HashMap::new();
+    let mut elapsed = std::time::Duration::ZERO;
+
+    let scale = 1024. / 792.;
+    let mut matched = 0;
+    for (page, rect, shape) in [
+        (1, [315., 517., 555., 545.], (2, 3)),
+        (3, [57., 200., 555., 311.], (7, 4)),
+        (4, [57., 118., 555., 225.], (7, 3)),
+        (4, [57., 322., 555., 374.], (3, 5)),
+        (4, [57., 461., 555., 503.], (3, 6)),
+        (4, [57., 535., 555., 647.], (6, 4)),
+        (5, [57., 100., 555., 646.], (35, 8)),
+        (6, [57., 100., 555., 329.], (15, 8)),
+        (9, [57., 84., 555., 266.], (13, 3)),
+        (17, [57., 84., 555., 125.], (3, 8)),
+    ] {
+        let img = crate::render_page(&pdf, page, scale)?;
+        let t = std::time::Instant::now();
+        let result = tableformer::recognize(&img, scale, rect);
+        elapsed += t.elapsed();
+        let pred = result.as_ref().map(|c| (c.ids.len(), c.ids[0].len()));
+        eprintln!("{page} {shape:?} {pred:?} {:?}", t.elapsed());
+        matched += usize::from(pred == Some(shape));
+        let grid = result.and_then(|cells| match_cells(&doc.pages[page - 1], rect, cells));
+        accepted += usize::from(grid.is_some());
+        // Simple unescaped tables in this small local sample. Count rejected
+        // predictions as missing, without giving the model geometric fallback.
+        let index = ordinals.entry(page).or_insert(0usize);
+        let page_text = reference
+            .split(&format!("<!-- page: {page} -->"))
+            .nth(1)
+            .unwrap()
+            .split("<!-- page:")
+            .next()
+            .unwrap();
+        let table = page_text
+            .split(
+                "
+
+",
+            )
+            .filter(|t| t.trim().starts_with('|'))
+            .nth(*index)
+            .unwrap();
+        *index += 1;
+        let rows = table.trim().lines().enumerate().filter(|(i, _)| *i != 1);
+        for (i, (_, row)) in rows.enumerate() {
+            for (j, value) in row.trim().trim_matches('|').split('|').enumerate() {
+                if value.trim().is_empty() {
+                    continue;
+                }
+                total += 1;
+                if let Some(actual) = grid.as_ref().and_then(|g| g.get(i)).and_then(|r| r.get(j))
+                    && words(actual) == words(value)
+                {
+                    exact += 1
+                }
+            }
+        }
+    }
+    eprintln!(
+        "exact grid dimensions {matched}/10, accepted {accepted}/10, value and position recall {exact}/{total}, model time {elapsed:?}"
+    );
+    Ok(())
+}

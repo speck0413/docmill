@@ -410,37 +410,3 @@ pub(super) fn recognize(img: &image::RgbImage, scale: f32, rect: [f32; 4]) -> Op
         .collect();
     Some(Cells { ids, boxes })
 }
-
-#[test]
-fn compare_crops() -> anyhow::Result<()> {
-    let Some(root) = std::env::var_os("DOCMILL_CORPUS") else {
-        return Ok(());
-    };
-    let path = std::path::PathBuf::from(root).join("docs/ti/tmp102/vA/tmp102.pdf");
-    if !path.exists() {
-        return Ok(());
-    }
-    let pdf = std::fs::read(path)?;
-    let scale = 1024. / 792.;
-    let mut matched = 0;
-    for (page, rect, shape) in [
-        (1, [315., 517., 555., 545.], (2, 3)),
-        (3, [57., 200., 555., 311.], (7, 4)),
-        (4, [57., 118., 555., 225.], (7, 3)),
-        (4, [57., 322., 555., 374.], (3, 5)),
-        (4, [57., 461., 555., 503.], (3, 6)),
-        (4, [57., 535., 555., 647.], (6, 4)),
-        (5, [57., 100., 555., 646.], (35, 8)),
-        (6, [57., 100., 555., 329.], (15, 8)),
-        (9, [57., 84., 555., 266.], (13, 3)),
-        (17, [57., 84., 555., 125.], (3, 8)),
-    ] {
-        let img = super::render_page(&pdf, page, scale)?;
-        let t = std::time::Instant::now();
-        let pred = recognize(&img, scale, rect).map(|c| (c.ids.len(), c.ids[0].len()));
-        eprintln!("{page} {shape:?} {pred:?} {:?}", t.elapsed());
-        matched += usize::from(pred == Some(shape));
-    }
-    eprintln!("exact grid dimensions {matched}/10");
-    Ok(())
-}
