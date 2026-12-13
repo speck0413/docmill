@@ -102,6 +102,7 @@ struct Canvas {
     rules: Vec<[f32; 4]>,
     pics: Vec<([f32; 4], Block)>,
     regions: Vec<[f32; 4]>,
+    diagonals: Vec<[f32; 4]>,
     marks: Vec<[f32; 4]>,
     calls: usize,
 }
@@ -165,6 +166,7 @@ impl<'a> Engine<'a> {
         let mut path = vec![];
         let mut last = [0., 0.];
         let mut ink = vec![];
+        let mut diagonals = vec![];
         for op in Content::decode_iter(bytes) {
             let op = op?;
             let v = &op.operands;
@@ -244,23 +246,31 @@ impl<'a> Engine<'a> {
                     let [a, b] = s.ctm.point(n(0), n(1));
                     last = [a, b];
                     ink.push([x.min(a), y.min(b), x.max(a), y.max(b)]);
+                    if (x - a).abs() >= 0.6 && (y - b).abs() >= 0.6 {
+                        diagonals.push([x.min(a), y.min(b), x.max(a), y.max(b)])
+                    }
                     if (x - a).abs() < 0.6 || (y - b).abs() < 0.6 {
                         path.push([x.min(a), y.min(b), x.max(a), y.max(b)])
                     }
                 }
                 "c" | "v" | "y" => {
-                    for pair in v.chunks_exact(2) {
+                    for pair in v.as_chunks::<2>().0 {
                         let [x, y] = last;
                         let [a, b] = s.ctm.point(num(&pair[0]), num(&pair[1]));
                         ink.push([x.min(a), y.min(b), x.max(a), y.max(b)]);
+                        if (x - a).abs() >= 0.6 && (y - b).abs() >= 0.6 {
+                            diagonals.push([x.min(a), y.min(b), x.max(a), y.max(b)])
+                        }
                         last = [a, b];
                     }
                 }
                 "n" => {
                     path.clear();
+                    diagonals.clear();
                     ink.clear()
                 }
                 "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" => {
+                    c.diagonals.append(&mut diagonals);
                     c.rules.append(&mut path);
                     c.marks.append(&mut ink)
                 }
@@ -546,41 +556,6 @@ pub fn read(out: &mut Document, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use lopdf::dictionary;
-    #[test]
-    fn fax_scan() {
-        let mut writer = fax::encoder::Encoder::new(fax::VecWriter::new());
-        writer
-            .encode_line([fax::Color::Black, fax::Color::White].into_iter(), 2)
-            .unwrap();
-        let data = writer.finish().unwrap().finish();
-        let s = Stream::new(
-            dictionary! {"Width"=>2,"Height"=>1,"ColorSpace"=>"DeviceGray","Filter"=>"CCITTFaxDecode","DecodeParms"=>dictionary!{"K"=>-1,"Columns"=>2}},
-            data,
-        );
-        assert_eq!(
-            decode_image(&Pdf::new(), &s).unwrap().to_luma8().as_raw(),
-            &[0, 255]
-        )
-    }
-    #[test]
-    fn four_channel_profile() {
-        let mut doc = Pdf::new();
-        let icc = doc.add_object(Stream::new(dictionary! {"N"=>4}, vec![]));
-        let s = Stream::new(
-            dictionary! {"Width"=>1,"Height"=>1,"ColorSpace"=>vec!["ICCBased".into(),icc.into()]},
-            vec![255, 0, 0, 0],
-        );
-        assert_eq!(
-            decode_image(&doc, &s).unwrap().to_rgb8().as_raw(),
-            &[0, 255, 255]
-        )
-    }
-}
-
 use hayro::hayro_syntax::Pdf as RenderPdf;
 /// Render a one-based page at the requested pixels per PDF point, on white.
 pub fn render_page(bytes: &[u8], number: usize, scale: f32) -> Result<image::RgbImage> {
@@ -615,8 +590,45 @@ fn raster(pdf: &RenderPdf, number: usize, scale: f32) -> Result<image::RgbImage>
     );
     let rgb = p
         .data_as_u8_slice()
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .flat_map(|x| [x[0], x[1], x[2]])
         .collect();
     image::RgbImage::from_raw(p.width().into(), p.height().into(), rgb).context("page buffer")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lopdf::dictionary;
+    #[test]
+    fn fax_scan() {
+        let mut writer = fax::encoder::Encoder::new(fax::VecWriter::new());
+        writer
+            .encode_line([fax::Color::Black, fax::Color::White].into_iter(), 2)
+            .unwrap();
+        let data = writer.finish().unwrap().finish();
+        let s = Stream::new(
+            dictionary! {"Width"=>2,"Height"=>1,"ColorSpace"=>"DeviceGray","Filter"=>"CCITTFaxDecode","DecodeParms"=>dictionary!{"K"=>-1,"Columns"=>2}},
+            data,
+        );
+        assert_eq!(
+            decode_image(&Pdf::new(), &s).unwrap().to_luma8().as_raw(),
+            &[0, 255]
+        )
+    }
+    #[test]
+    fn four_channel_profile() {
+        let mut doc = Pdf::new();
+        let icc = doc.add_object(Stream::new(dictionary! {"N"=>4}, vec![]));
+        let s = Stream::new(
+            dictionary! {"Width"=>1,"Height"=>1,"ColorSpace"=>vec!["ICCBased".into(),icc.into()]},
+            vec![255, 0, 0, 0],
+        );
+        assert_eq!(
+            decode_image(&doc, &s).unwrap().to_rgb8().as_raw(),
+            &[0, 255, 255]
+        )
+    }
 }

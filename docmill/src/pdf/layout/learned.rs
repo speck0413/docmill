@@ -110,7 +110,7 @@ pub(super) fn assemble(d: &mut Document, c: &mut Canvas, pdf: &RenderPdf, base: 
     let page = &c.page;
     // Very small pictures often cover text or running logos. Keep the
     // native cells in the text pass when a picture is too small to export.
-    let visible = c
+    let mut visible = c
         .detected
         .iter()
         .filter(|r| {
@@ -119,6 +119,19 @@ pub(super) fn assemble(d: &mut Document, c: &mut Canvas, pdf: &RenderPdf, base: 
         })
         .cloned()
         .collect::<Vec<_>>();
+    // On sparse charts, expand to the native stroke and axis-label bounds.
+    // Do this before assignment to avoid emitting the axis title as a heading.
+    if page.cells.len() < 10 && !visible.iter().any(|r| post::LABELS[r.label] == Caption) {
+        for plot in figures::uncaptioned(c) {
+            if let Some(picture) = visible.iter_mut().find(|r| {
+                post::LABELS[r.label] == Picture
+                    && post::coverage(r.rect, plot) > 0.8
+                    && post::coverage(plot, r.rect) > 0.7
+            }) {
+                picture.rect = figures::union(picture.rect, plot);
+            }
+        }
+    }
     let mut clusters = post::process(page, &visible);
     clusters.retain(|p| !matches!(p.label, Form | KeyValue));
     // Sparse text alone is weak evidence for semantic grouping. Keep the
@@ -162,7 +175,6 @@ pub(super) fn assemble(d: &mut Document, c: &mut Canvas, pdf: &RenderPdf, base: 
             continue;
         }
         let mut blocks = std::mem::take(&mut assigned[i]);
-        let [x, y, u, v] = r.rect;
         match r.label {
             Picture => {
                 let img = match image.get_or_insert_with(|| raster(pdf, page.number.unwrap(), 2.)) {
@@ -172,26 +184,12 @@ pub(super) fn assemble(d: &mut Document, c: &mut Canvas, pdf: &RenderPdf, base: 
                         return false;
                     }
                 };
-                let l = (x * 2. - 3.) as u32;
-                let t = (y * 2. - 3.) as u32;
-                let right = img.width().min((u * 2. + 3.) as u32);
-                let bottom = img.height().min((v * 2. + 3.) as u32);
-                if right <= l || bottom <= t {
+                let Some(crop) = figures::crop(img, r.rect) else {
                     continue;
-                }
-                let crop = image::imageops::crop_imm(img, l, t, right - l, bottom - t).to_image();
-                blocks.push(d.image(Some(crop.into())));
-                let labels = r
-                    .cells
-                    .iter()
-                    .map(|&j| words(&page.cells[j].text))
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>();
-                if !labels.is_empty() {
-                    blocks.push(Block::Text(format!(
-                        "> [text in figure, from the PDF: {}]",
-                        escape(&labels.join(" · "))
-                    )))
+                };
+                blocks.push(d.image(Some(crop)));
+                if let Some(b) = figures::quote(r.cells.iter().map(|&j| &page.cells[j])) {
+                    blocks.push(b)
                 }
             }
             Table | Index => blocks.extend(table(c, r, base)),

@@ -32,7 +32,7 @@ fn synthetic_reference() -> Result<()> {
     assert!((s - 0.9812865).abs() < 0.001);
     for (v, w) in b
         .iter()
-        .zip([0.46959034, 0.47124153, 0.78725564, 0.79818833])
+        .zip([0.46959034, 0.47124153, 0.78725564, 0.798_188_3])
     {
         assert!((v - w).abs() < 0.0002)
     }
@@ -285,7 +285,7 @@ impl Model {
         // and align_corners=false places pixel centres at half-integers.
         let data = pixels(&v, |src| {
             let mut out = vec![0.; 300 * 256];
-            for (i, dst) in out.chunks_exact_mut(32).enumerate() {
+            for (i, dst) in out.as_chunks_mut::<32>().0.iter_mut().enumerate() {
                 let b = &boxes[i / 8 * 4..];
                 for j in 0..12 {
                     let k = i * 12 + j;
@@ -418,4 +418,44 @@ pub(super) fn infer(pdf: &super::RenderPdf, cs: &mut [super::Canvas]) -> anyhow:
             Ok(())
         })
     })
+}
+
+/// Set DOCMILL_CORPUS to a local copy of the paired reference corpus.
+/// The third page has two pinouts and two tables in the reference export.
+#[cfg(test)]
+#[test]
+fn pinout_regions() -> anyhow::Result<()> {
+    let Some(root) = std::env::var_os("DOCMILL_CORPUS") else {
+        return Ok(());
+    };
+    let path = std::path::PathBuf::from(root).join("docs/ti/ads1115/vA/ads1115.pdf");
+    if !path.is_file() {
+        return Ok(());
+    }
+    let data = std::fs::read(path)?;
+    let img = super::render_page(&data, 3, 1.)?;
+    let width = img.width() as f32;
+    let height = img.height() as f32;
+    let regions = Model::load()?.predict(img, width, height)?;
+    let pictures: Vec<_> = regions
+        .iter()
+        .filter(|r| r.label == 6 && r.rect[3] - r.rect[1] >= 50.)
+        .collect();
+    assert_eq!(pictures.len(), 2);
+    assert_eq!(
+        regions
+            .iter()
+            .filter(|r| r.label == 8 && r.score > 0.9)
+            .count(),
+        2
+    );
+    for expected in [[97., 267., 255., 429.], [337., 285., 520., 418.]] {
+        assert!(
+            pictures
+                .iter()
+                .any(|p| p.score > 0.9
+                    && p.rect.iter().zip(expected).all(|(v, w)| (v - w).abs() < 3.))
+        );
+    }
+    Ok(())
 }

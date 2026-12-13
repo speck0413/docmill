@@ -167,6 +167,10 @@ fn rotated_crop() {
     let d = parse("pdf", &b).unwrap();
     let p = &d.pages[0];
     assert_eq!((p.width, p.height), (320., 360.));
+    assert_eq!(
+        docmill::render_page(&b, 1, 1.).unwrap().dimensions(),
+        (320, 360)
+    );
     assert_eq!(p.cells[0].bbox[1], 30.);
 }
 
@@ -186,4 +190,63 @@ fn vector_crop_matches_page_and_owns_labels() {
     let crop = image::load_from_memory(&d.assets[0].png).unwrap().to_rgb8();
     assert!((350..410).contains(&crop.width()));
     assert!(crop.pixels().any(|p| p.0 == [255, 0, 0]));
+}
+
+#[test]
+fn render_rejects_invalid_requests() {
+    let b = pdf(&[""]);
+    for (n, s) in [(0, 1.), (2, 1.), (1, f32::NAN), (1, -1.), (1, 500.)] {
+        assert!(docmill::render_page(&b, n, s).is_err());
+    }
+}
+#[test]
+fn mixed_figure_uses_one_asset() {
+    let b = pdf(&[
+        "BT /F 10 Tf 60 420 Td (Figure 4.) Tj 0 -13 Td (Annotations) Tj ET 60 250 m 240 250 l 240 400 l 60 400 l h S q 80 0 0 60 100 310 cm /Im Do Q 80 270 m 180 340 l S BT /F 10 Tf 80 280 Td (Point A) Tj 0 -100 Td (Afterwards) Tj ET",
+    ]);
+    let d = parse("pdf", &b).unwrap();
+    let m = d.to_markdown();
+    assert_eq!(d.assets.len(), 1, "{m}");
+    assert_eq!(m.matches("![").count(), 1);
+    assert!(m.contains("Afterwards") && m.contains("Annotations"));
+    let crop = image::load_from_memory(&d.assets[0].png).unwrap().to_rgb8();
+    assert!(crop.width() > 300 && crop.height() > 260);
+    assert!(crop.pixels().any(|p| p.0 == [255, 0, 0]));
+    assert!(crop.pixels().any(|p| p.0 == [0, 0, 0]));
+}
+#[test]
+fn uncaptioned_vector_plot_is_separate_from_prose() {
+    let b = pdf(&[
+        "60 250 m 60 380 l S 60 250 m 270 250 l S 70 270 m 90 280 l 110 310 l 130 290 l 150 330 l 170 310 l 190 350 l 210 340 l 230 360 l 250 330 l S BT /F 9 Tf 130 234 Td (Time) Tj 0 -42 Td (Following text) Tj ET",
+    ]);
+    let d = parse("pdf", &b).unwrap();
+    let m = d.to_markdown();
+    assert_eq!(d.assets.len(), 1, "{m}");
+    assert!(m.contains("Following text"));
+    let crop = image::load_from_memory(&d.assets[0].png).unwrap();
+    assert!(
+        crop.width() >= 420 && crop.height() >= 290,
+        "{} x {} {m}",
+        crop.width(),
+        crop.height()
+    );
+}
+
+#[cfg(not(feature = "full"))]
+#[test]
+fn multirow_panel_keeps_subcaptions_in_one_crop() {
+    let mut content = String::new();
+    for (i, (x, y)) in [(20, 320), (220, 320), (20, 180), (220, 180)]
+        .into_iter()
+        .enumerate()
+    {
+        content += &format!(
+            "{x} {y} 145 100 re S BT /F 9 Tf {x} {} Td (Figure {}. Measurement) Tj ET ",
+            y - 14,
+            i + 1
+        );
+    }
+    let doc = parse("pdf", &pdf(&[&content])).unwrap();
+    assert_eq!(doc.assets.len(), 1);
+    assert!(doc.to_markdown().contains("Figure 4. Measurement"));
 }
