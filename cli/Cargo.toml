@@ -12,3 +12,4 @@ path="src/main.rs"
 docmill={path="../docmill"}
 anyhow="1"
 unicode-normalization="0.1"
+pulldown-cmark={version="0.13",default-features=false}
