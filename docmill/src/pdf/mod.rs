@@ -1,0 +1,386 @@
+use super::*;
+use lopdf::{Dictionary as Dict, Document as Pdf, Object as Obj, Stream, content::Content};
+use std::collections::HashMap;
+mod font;
+mod layout;
+use font::Font;
+fn get<'a>(d: &'a Pdf, r: &'a Dict, k: &[u8]) -> Option<&'a Obj> {
+    r.get_deref(k, d).ok()
+}
+fn array<'a>(d: &'a Pdf, r: &'a Dict, k: &[u8]) -> Option<&'a Vec<Obj>> {
+    get(d, r, k)?.as_array().ok()
+}
+fn name<'a>(r: &'a Dict, k: &[u8]) -> &'a [u8] {
+    r.get(k).and_then(Obj::as_name).unwrap_or_default()
+}
+fn name_of(r: &Dict) -> &[u8] {
+    name(r, b"Subtype")
+}
+fn num(v: &Obj) -> f32 {
+    v.as_float().unwrap_or_default()
+}
+fn number(d: &Dict, k: &[u8], default: f32) -> f32 {
+    d.get(k).and_then(Obj::as_float).unwrap_or(default)
+}
+fn inherited<'a>(d: &'a Pdf, mut node: &'a Dict, key: &[u8]) -> Option<&'a Obj> {
+    for _ in 0..64 {
+        if let Some(o) = get(d, node, key) {
+            return Some(o);
+        }
+        node = get(d, node, b"Parent")?.as_dict().ok()?
+    }
+    None
+}
+#[derive(Clone, Copy)]
+struct Matrix([f32; 6]);
+const ID: Matrix = Matrix([1., 0., 0., 1., 0., 0.]);
+impl Matrix {
+    fn read(v: &[Obj]) -> Self {
+        Self(std::array::from_fn(|i| num(&v[i])))
+    }
+    fn point(self, x: f32, y: f32) -> [f32; 2] {
+        let [a, b, c, d, e, f] = self.0;
+        [a * x + c * y + e, b * x + d * y + f]
+    }
+    fn concat(self, m: Self) -> Self {
+        let [a, b, c, d, _, _] = self.0;
+        let [i, j, k, l, x, y] = m.0;
+        let [u, v] = self.point(x, y);
+        Self([
+            a * i + c * j,
+            b * i + d * j,
+            a * k + c * l,
+            b * k + d * l,
+            u,
+            v,
+        ])
+    }
+    fn shift(&mut self, x: f32, y: f32) {
+        let [u, v] = self.point(x, y);
+        self.0[4] = u;
+        self.0[5] = v
+    }
+    fn rect(self, x: f32, y: f32, w: f32, h: f32) -> [f32; 4] {
+        let mut r = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        for [a, b] in [
+            self.point(x, y),
+            self.point(x + w, y),
+            self.point(x, y + h),
+            self.point(x + w, y + h),
+        ] {
+            r = [r[0].min(a), r[1].min(b), r[2].max(a), r[3].max(b)]
+        }
+        r
+    }
+}
+#[derive(Clone, Copy)]
+struct State {
+    ctm: Matrix,
+    font: usize,
+    size: f32,
+    lead: f32,
+    scale: f32,
+    word: f32,
+    spacing: f32,
+    rise: f32,
+}
+struct Engine<'a> {
+    doc: &'a Pdf,
+    fonts: HashMap<usize, Font<'a>>,
+    output: &'a mut Document,
+}
+#[derive(Default)]
+struct Canvas {
+    page: Page,
+    rules: Vec<[f32; 4]>,
+    pics: Vec<(f32, Block)>,
+    calls: usize,
+}
+fn resource<'a>(d: &'a Pdf, r: &'a Dict, kind: &[u8], id: &Obj) -> Option<&'a Obj> {
+    get(d, get(d, r, kind)?.as_dict().ok()?, id.as_name().ok()?)
+}
+impl<'a> Engine<'a> {
+    fn show(&self, c: &mut Canvas, s: State, tm: &mut Matrix, mut bytes: &[u8]) {
+        let Some(f) = self.fonts.get(&s.font) else {
+            return;
+        };
+        let tr = s.ctm.concat(*tm);
+        let size = tr.0[2].hypot(tr.0[3]) * s.size.abs();
+        let mut width = 0.;
+        let mut t = String::new();
+        while !bytes.is_empty() {
+            let (n, v, w) = f.glyph(bytes);
+            let space = if n == 1 && bytes[0] == 32 { s.word } else { 0. };
+            width += (w * s.size / 1000. + s.spacing + space) * s.scale;
+            t += &v;
+            bytes = &bytes[n..]
+        }
+        let bbox = tr.rect(0., s.rise - s.size * 0.18, width, s.size);
+        if !t.is_empty() && size > 0. && bbox.iter().all(|v| v.is_finite()) {
+            if let Some(last) = c.page.cells.last_mut()
+                && last.font == f.name
+                && (last.size - size).abs() < 0.01
+                && (last.bbox[1] - bbox[1]).abs() < 0.1
+                && (last.bbox[2] - bbox[0]).abs() < size * 0.13
+            {
+                last.text += &t;
+                last.bbox[2] = bbox[2];
+                tm.shift(width, 0.);
+                return;
+            }
+            c.page.cells.push(Cell {
+                text: t,
+                font: f.name.clone(),
+                size,
+                bbox,
+            })
+        }
+        tm.shift(width, 0.)
+    }
+    fn run(
+        &mut self,
+        c: &mut Canvas,
+        r: &'a Dict,
+        mut s: State,
+        bytes: &[u8],
+        depth: u8,
+    ) -> Result<()> {
+        c.calls += 1;
+        anyhow::ensure!(
+            depth < 32 && c.calls < 10000,
+            "excessive Form nesting or reuse"
+        );
+        let (mut tm, mut line) = (ID, ID);
+        let mut stack = vec![];
+        let mut path = vec![];
+        let mut last = [0., 0.];
+        for op in Content::decode_iter(bytes) {
+            let op = op?;
+            let v = &op.operands;
+            let n = |i| v.get(i).map_or(0., num);
+            match op.operator.as_str() {
+                "q" => stack.push(s),
+                "Q" => s = stack.pop().unwrap_or(s),
+                "cm" if v.len() == 6 => s.ctm = s.ctm.concat(Matrix::read(v)),
+                "BT" => {
+                    tm = ID;
+                    line = ID
+                }
+                "Tf" if v.len() == 2 => {
+                    s.size = n(1);
+                    s.font = 0;
+                    if let Some(f) =
+                        resource(self.doc, r, b"Font", &v[0]).and_then(|o| o.as_dict().ok())
+                    {
+                        s.font = std::ptr::from_ref(f) as usize;
+                        self.fonts
+                            .entry(s.font)
+                            .or_insert_with(|| Font::new(self.doc, f));
+                    }
+                }
+                "Tm" if v.len() == 6 => {
+                    line = Matrix::read(v);
+                    tm = line
+                }
+                "Td" | "TD" => {
+                    if op.operator == "TD" {
+                        s.lead = -n(1)
+                    }
+                    line.shift(n(0), n(1));
+                    tm = line
+                }
+                "T*" => {
+                    line.shift(0., -s.lead);
+                    tm = line
+                }
+                "TL" => s.lead = n(0),
+                "Tc" => s.spacing = n(0),
+                "Tw" => s.word = n(0),
+                "Ts" => s.rise = n(0),
+                "Tz" => s.scale = n(0) / 100.,
+                "Tj" | "'" | "\"" => {
+                    if op.operator != "Tj" {
+                        line.shift(0., -s.lead);
+                        tm = line
+                    }
+                    if op.operator == "\"" {
+                        s.word = n(0);
+                        s.spacing = n(1)
+                    }
+                    if let Some(Obj::String(b, _)) = v.last() {
+                        self.show(c, s, &mut tm, b)
+                    }
+                }
+                "TJ" => {
+                    if let Some(Obj::Array(arr)) = v.first() {
+                        for item in arr {
+                            if let Ok(b) = item.as_str() {
+                                self.show(c, s, &mut tm, b)
+                            } else {
+                                tm.shift(-num(item) * s.size * s.scale / 1000., 0.)
+                            }
+                        }
+                    }
+                }
+                "re" => {
+                    let [x, y, a, b] = s.ctm.rect(n(0), n(1), n(2), n(3));
+                    path.extend([[x, y, a, y], [x, b, a, b], [x, y, x, b], [a, y, a, b]])
+                }
+                "m" => last = s.ctm.point(n(0), n(1)),
+                "l" => {
+                    let [x, y] = last;
+                    let [a, b] = s.ctm.point(n(0), n(1));
+                    last = [a, b];
+                    if (x - a).abs() < 0.6 || (y - b).abs() < 0.6 {
+                        path.push([x.min(a), y.min(b), x.max(a), y.max(b)])
+                    }
+                }
+                "n" => path.clear(),
+                "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" => c.rules.append(&mut path),
+                "Do" if !v.is_empty() => {
+                    if let Some(stream) =
+                        resource(self.doc, r, b"XObject", &v[0]).and_then(|o| o.as_stream().ok())
+                    {
+                        let dict = &stream.dict;
+                        match name_of(dict) {
+                            b"Form" => {
+                                let mut sub = s;
+                                if let Some(a) = array(self.doc, dict, b"Matrix")
+                                    && a.len() == 6
+                                {
+                                    sub.ctm = sub.ctm.concat(Matrix::read(a))
+                                }
+                                let res = get(self.doc, dict, b"Resources")
+                                    .and_then(|o| o.as_dict().ok())
+                                    .unwrap_or(r);
+                                self.run(
+                                    c,
+                                    res,
+                                    sub,
+                                    &stream.get_plain_content_with_limit(64 << 20)?,
+                                    depth + 1,
+                                )?
+                            }
+                            b"Image" if !dict.has(b"ImageMask") => {
+                                let img = decode_image(self.doc, stream);
+                                c.pics
+                                    .push((s.ctm.rect(0., 0., 1., 1.)[1], self.output.image(img)));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+fn decode_image(doc: &Pdf, st: &Stream) -> Option<image::DynamicImage> {
+    let d = &st.dict;
+    if st.content.starts_with(&[0xff, 0xd8]) {
+        return image::load_from_memory(&st.content).ok();
+    }
+    let w = number(d, b"Width", 0.) as u32;
+    let h = number(d, b"Height", 0.) as u32;
+    if w == 0 || h == 0 || w as u64 * h as u64 > 50_000_000 {
+        return None;
+    }
+    let b = st.get_plain_content_with_limit(200 << 20).ok()?;
+    let cs = get(doc, d, b"ColorSpace")?;
+    let size = w as usize * h as usize;
+    match number(d, b"BitsPerComponent", 8.) as usize {
+        1 => {
+            let stride = (w as usize).div_ceil(8);
+            if b.len() < stride * h as usize {
+                return None;
+            }
+            let v = (0..size)
+                .map(|i| {
+                    let x = i % w as usize;
+                    let row = i / w as usize;
+                    255 * ((b[row * stride + x / 8] >> (7 - x % 8)) & 1)
+                })
+                .collect();
+            image::GrayImage::from_raw(w, h, v).map(Into::into)
+        }
+        8 if b.len() == size => image::GrayImage::from_raw(w, h, b).map(Into::into),
+        8 if b.len() == size * 3 => image::RgbImage::from_raw(w, h, b).map(Into::into),
+        8 if cs.as_name().ok() == Some(b"DeviceCMYK") && b.len() == size * 4 => {
+            let rgb = b
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|p| [0, 1, 2].map(|i| 255 - p[i].saturating_add(p[3])))
+                .collect();
+            image::RgbImage::from_raw(w, h, rgb).map(Into::into)
+        }
+        _ => None,
+    }
+}
+pub fn read(out: &mut Document, data: &[u8]) -> Result<()> {
+    let doc = Pdf::load_mem(data)?;
+    let empty = Dict::new();
+    let mut engine = Engine {
+        doc: &doc,
+        fonts: HashMap::new(),
+        output: out,
+    };
+    let mut canvases = vec![];
+    for (page_no, id) in doc.get_pages() {
+        let p = doc.get_dictionary(id)?;
+        let prop = |k: &[u8]| inherited(&doc, p, k);
+        let r = prop(b"Resources")
+            .and_then(|o| o.as_dict().ok())
+            .unwrap_or(&empty);
+        let [x, y, a, b] = prop(b"CropBox")
+            .or_else(|| prop(b"MediaBox"))
+            .and_then(|v| v.as_array().ok())
+            .filter(|v| v.len() == 4)
+            .map(|v| std::array::from_fn(|i| num(&v[i])))
+            .unwrap_or([0., 0., 612., 792.]);
+        let (ctm, width, height) = match prop(b"Rotate").map_or(0., num).rem_euclid(360.) as i32 {
+            90 => (Matrix([0., 1., 1., 0., -y, -x]), b - y, a - x),
+            180 => (Matrix([-1., 0., 0., 1., a, -y]), a - x, b - y),
+            270 => (Matrix([0., -1., -1., 0., b, a]), b - y, a - x),
+            _ => (Matrix([1., 0., 0., -1., -x, b]), a - x, b - y),
+        };
+        let s = State {
+            ctm,
+            font: 0,
+            size: 0.,
+            scale: 1.,
+            word: 0.,
+            spacing: 0.,
+            rise: 0.,
+            lead: 0.,
+        };
+        let mut c = Canvas {
+            page: Page {
+                number: Some(page_no as usize),
+                width,
+                height,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        engine
+            .run(
+                &mut c,
+                r,
+                s,
+                &doc.get_page_content_with_limit(id, 64 << 20)?,
+                0,
+            )
+            .with_context(|| format!("page {page_no}"))?;
+        c.page.no_text = c.page.cells.iter().all(|v| v.text.trim().is_empty());
+        if c.page.no_text {
+            engine.output.warnings.push(format!(
+                "page {page_no}: no extractable text (possibly scanned or blank)"
+            ))
+        }
+        canvases.push(c)
+    }
+    layout::assemble(out, canvases);
+    Ok(())
+}

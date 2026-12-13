@@ -96,7 +96,7 @@ fn load(ext: &str, data: &[u8], path: Option<&Path>) -> Result<Document> {
             } else if kind == "tsv" {
                 b'\t'
             } else {
-                [b'\t', b';', b'|', b',']
+                (*b"\t;|,")
                     .into_iter()
                     .max_by_key(|c| {
                         csv::ReaderBuilder::new()
