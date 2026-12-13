@@ -73,17 +73,28 @@ fn pins(parts: &[&Part]) -> Vec<(usize, usize)> {
             .iter()
             .enumerate()
             .filter_map(|(j, q)| {
-                let dx = (p.x - q.end).max(q.x - p.end);
-                let dy = (p.y - q.y).abs();
-                (dx >= 0.
-                    && dx < p.size * 3.
-                    && dy < p.size * 1.1
+                // On a four-sided package, the top and bottom rows
+                // have rotated names. Their y centres vary with word
+                // length, so compare their x centres and nearest ends.
+                let vertical =
+                    (q.end - q.x - q.size).abs() < 0.1 && q.bottom - q.top > q.size * 1.1;
+                let (gap, offset) = if vertical {
+                    (
+                        (p.top - q.bottom).max(q.top - p.bottom),
+                        (p.x + p.end - q.x - q.end).abs() * 0.5,
+                    )
+                } else {
+                    ((p.x - q.end).max(q.x - p.end), (p.y - q.y).abs())
+                };
+                (gap >= 0.
+                    && gap < p.size * 3.
+                    && offset < p.size * if vertical { 0.4 } else { 1.1 }
                     && (q.size - p.size).abs() < p.size * 0.2
                     && q.t.len() >= 2
                     && q.t.starts_with(|c: char| c.is_ascii_uppercase())
                     && !q.t.contains(char::is_whitespace)
                     && !q.t.contains(char::is_lowercase))
-                .then_some((j, dx.hypot(dy)))
+                .then_some((j, gap.hypot(offset)))
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
         else {
@@ -151,4 +162,47 @@ pub(super) fn adjacent(rows: &mut Vec<Vec<Part>>) {
         *row = new;
     }
     rows.retain(|row| !row.is_empty());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn label(t: &str, x: f32, top: f32, bottom: f32) -> Part {
+        Part {
+            t: t.into(),
+            x,
+            end: x + 8.,
+            y: (top + bottom) / 2.,
+            top,
+            bottom,
+            size: 8.,
+            bold: false,
+            mono: false,
+        }
+    }
+
+    #[test]
+    fn rotated_names_use_nearest_end_and_require_a_complete_pinout() {
+        let mut rows = vec![
+            vec![label("IRQ", 10., 15., 35.), label("CLOCK", 21., 1., 35.)],
+            vec![label("4", 10., 40., 48.), label("3", 21., 40., 48.)],
+            vec![label("1", 10., 62., 70.), label("2", 21., 62., 70.)],
+            vec![label("RESET", 10., 75., 112.), label("EN", 21., 75., 89.)],
+        ];
+        let mut incomplete = rows.clone();
+        incomplete[0].pop();
+        adjacent(&mut incomplete);
+        assert_eq!(incomplete.len(), 4);
+        assert_eq!(incomplete[1][1].t, "3");
+        adjacent(&mut rows);
+        let text = rows
+            .iter()
+            .map(|row| row.iter().map(|p| p.t.as_str()).collect::<Vec<_>>())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            text,
+            [["4", "IRQ", "3", "CLOCK"], ["1", "RESET", "2", "EN"]]
+        );
+    }
 }

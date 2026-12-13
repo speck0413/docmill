@@ -53,7 +53,7 @@ book!(
 book!(
     rp23,
     "rpi/rp2350/v1/rp2350-datasheet.pdf",
-    &[19, 22, 542, 823, 902]
+    &[16, 17, 19, 22, 542, 823, 902]
 );
 
 impl Book {
@@ -756,4 +756,50 @@ fn edge_labels_cannot_steal_an_adjacent_caption() {
         waveform.contains(&"tON") && waveform.contains(&"tOFF"),
         "{waveform:?}"
     );
+}
+
+#[test]
+fn four_sided_pinouts_pair_even_the_rotated_labels() {
+    let Some(book) = rp23() else { return };
+    for (page, title, n, samples) in [
+        (
+            16,
+            "Figure 2.",
+            60,
+            [
+                (2, "GPIO0"),
+                (16, "GPIO12"),
+                (21, "XIN"),
+                (44, "ADC_AVDD"),
+                (53, "USB_OTP_VDD"),
+                (60, "QSPI_SS"),
+            ],
+        ),
+        (
+            17,
+            "Figure 3.",
+            80,
+            [
+                (1, "GPIO4"),
+                (21, "GPIO21"),
+                (40, "GPIO32"),
+                (59, "ADC_AVDD"),
+                (61, "VREG_AVDD"),
+                (80, "GPIO3"),
+            ],
+        ),
+    ] {
+        let labels = book.labels(page, title);
+        let mut pins = std::collections::BTreeMap::new();
+        for pair in labels.windows(2) {
+            if let Ok(pin) = pair[0].parse::<usize>() {
+                assert!(pair[1].starts_with(char::is_alphabetic), "{page}: {pair:?}");
+                assert!(pins.insert(pin, pair[1]).is_none());
+            }
+        }
+        assert_eq!(pins.len(), n);
+        for (pin, name) in samples {
+            assert_eq!(pins[&pin], name);
+        }
+    }
 }
