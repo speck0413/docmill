@@ -2,7 +2,7 @@ use anyhow::{Context, Result, bail};
 use docmill::{ImageMode, Output};
 use std::{env, fs, path::Path};
 mod eval;
-const HELP: &str = "usage: docmill convert <file> [--to md|json|text] [--from docling-json] [--pdf-spacing native|docling] [--image-export-mode placeholder|referenced|embedded] [-o <dir>] | docmill eval <REFERENCE> [-o EVAL.md]";
+const HELP: &str = "usage: docmill convert <file> [--to md|json|text] [--compact-tables] [--page-markers] [--from docling-json] [--pdf-spacing native|docling] [--image-export-mode placeholder|referenced|embedded] [-o <dir>] | docmill eval <REFERENCE> [-o EVAL.md]";
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match &args[..] {
@@ -12,9 +12,19 @@ fn main() -> Result<()> {
             let mut mode = ImageMode::Embedded;
             let mut replay = false;
             let mut settings = docmill::Options::default();
-            for pair in options.chunks(2) {
-                let arg = pair.get(1).context(HELP)?;
-                match pair[0].to_str() {
+            let mut md = docmill::MarkdownOptions::default();
+            let mut args = options.iter();
+            while let Some(flag) = args.next() {
+                if flag == "--compact-tables" {
+                    md.compact_tables = true;
+                    continue;
+                }
+                if flag == "--page-markers" {
+                    md.page_markers = true;
+                    continue;
+                }
+                let arg = args.next().context(HELP)?;
+                match flag.to_str() {
                     Some("--from") if arg == "docling-json" => replay = true,
                     Some("--pdf-spacing") => {
                         settings.docling_spacing = match arg.to_str() {
@@ -94,7 +104,7 @@ fn main() -> Result<()> {
                 fs::write(
                     &target,
                     match format {
-                        Output::Markdown => model.markdown(mode),
+                        Output::Markdown => model.export_markdown(mode, md),
                         Output::Text => model.text(),
                         Output::Json => model.json(),
                     },
@@ -106,7 +116,7 @@ fn main() -> Result<()> {
             for w in &d.warnings {
                 eprintln!("warning: {w}")
             }
-            println!("{}", d.save(out, format, mode)?.display());
+            println!("{}", d.save_with_options(out, format, mode, md)?.display());
             Ok(())
         }
         [cmd, root] if cmd == "eval" => eval::run(Path::new(root), Path::new("EVAL.md")),

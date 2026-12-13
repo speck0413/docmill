@@ -428,6 +428,15 @@ impl Document {
         self.save(dir, Output::Markdown, ImageMode::Referenced)
     }
     pub fn save(&self, dir: impl AsRef<Path>, format: Output, mode: ImageMode) -> Result<PathBuf> {
+        self.save_with_options(dir, format, mode, MarkdownOptions::default())
+    }
+    pub fn save_with_options(
+        &self,
+        dir: impl AsRef<Path>,
+        format: Output,
+        mode: ImageMode,
+        options: MarkdownOptions,
+    ) -> Result<PathBuf> {
         let dir = dir.as_ref();
         fs::create_dir_all(dir)?;
         if mode == ImageMode::Referenced && format != Output::Text {
@@ -449,7 +458,7 @@ impl Document {
             },
         );
         let (ext, data) = match format {
-            Output::Markdown => ("md", model.markdown(mode)),
+            Output::Markdown => ("md", model.export_markdown(mode, options)),
             Output::Json => ("json", model.json()),
             Output::Text => ("txt", model.text()),
         };

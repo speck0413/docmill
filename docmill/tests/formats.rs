@@ -102,3 +102,24 @@ fn furniture_retained_in_json() {
     assert_eq!(m.0["texts"][0]["content_layer"], "furniture");
     assert_eq!(m.0["texts"][0]["text"], "Banner");
 }
+
+#[test]
+fn compact_tables_preserve_values() {
+    let d = read(
+        "csv",
+        "Identifier,Nominal,Notes\n00001234,-1.00000002,A|B\n00005678,,C",
+    );
+    let graph = d.model(docmill::ImageMode::Placeholder);
+    let compact = graph.export_markdown(
+        docmill::ImageMode::Placeholder,
+        docmill::MarkdownOptions {
+            compact_tables: true,
+            page_markers: false,
+        },
+    );
+    assert_eq!(
+        compact,
+        "| Identifier | Nominal | Notes |\n| - | - | - |\n| 00001234 | -1.00000002 | A&#124;B |\n| 00005678 |  | C |"
+    );
+    assert!(compact.len() < d.to_markdown().len());
+}

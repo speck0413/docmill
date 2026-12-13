@@ -10,6 +10,7 @@ mod pdf;
 pub use pdf::render_page;
 mod model;
 mod serialize;
+pub use serialize::MarkdownOptions;
 mod web;
 pub use model::{DoclingDocument, ImageMode, Output};
 use sha2::{Digest, Sha256};

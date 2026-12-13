@@ -107,7 +107,14 @@ fn code(t: &str, lang: &str, inline: bool) -> String {
         format!("{f}{lang}\n{t}\n{f}")
     }
 }
+/// Optional variants for retrieval. Both are off for the default Docling export.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MarkdownOptions {
+    pub compact_tables: bool,
+    pub page_markers: bool,
+}
 struct Writer<'a> {
+    compact: bool,
     doc: &'a V,
     mode: ImageMode,
     plain: bool,
@@ -179,7 +186,24 @@ impl<'a> Writer<'a> {
                 .collect();
             rows.splice(..count, [head]);
         }
-        table(&rows)
+        let padded = table(&rows);
+        if !self.compact {
+            return padded;
+        }
+        // MarkdownTableSerializer._compact_table. Every literal pipe in a
+        // value has already been escaped and github separators have no colons.
+        padded
+            .lines()
+            .enumerate()
+            .map(|(i, line)| {
+                let cells = line[1..line.len() - 1]
+                    .split('|')
+                    .map(|cell| if i == 1 { "-" } else { cell.trim() })
+                    .collect::<Vec<_>>();
+                format!("| {} |", cells.join(" | "))
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
     }
     fn node(&mut self, n: &'a V, depth: usize, inline: bool, level: usize) -> String {
         if depth > 256
@@ -314,25 +338,35 @@ impl<'a> Writer<'a> {
     }
 }
 impl DoclingDocument {
-    fn render(&self, mode: ImageMode, plain: bool, anchors: bool) -> String {
+    fn render(&self, mode: ImageMode, plain: bool, options: MarkdownOptions) -> String {
         Writer {
             doc: &self.0,
             mode,
             plain,
-            anchors,
+            anchors: options.page_markers,
+            compact: options.compact_tables,
             page: 0,
             seen: HashSet::new(),
         }
         .node(&self.0["body"], 0, false, 0)
     }
     pub fn markdown(&self, mode: ImageMode) -> String {
-        self.render(mode, false, false)
+        self.export_markdown(mode, MarkdownOptions::default())
+    }
+    pub fn export_markdown(&self, mode: ImageMode, options: MarkdownOptions) -> String {
+        self.render(mode, false, options)
     }
     pub fn anchored(&self, mode: ImageMode) -> String {
-        self.render(mode, false, true)
+        self.export_markdown(
+            mode,
+            MarkdownOptions {
+                page_markers: true,
+                ..Default::default()
+            },
+        )
     }
     pub fn text(&self) -> String {
-        self.render(ImageMode::Placeholder, true, false)
+        self.render(ImageMode::Placeholder, true, MarkdownOptions::default())
     }
     pub fn json(&self) -> String {
         // The computed grid repeats merged cells. Rebuild only for JSON export.

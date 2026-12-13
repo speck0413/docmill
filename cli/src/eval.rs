@@ -189,6 +189,7 @@ pub fn run(dir: &Path, out: &Path) -> Result<()> {
     files(&docs, &mut inputs)?;
     ensure!(!inputs.is_empty(), "no input documents");
     inputs.sort();
+    let mut lengths = [0usize; 3];
     let mut speeds = String::from("| File | Seconds | Docling seconds |\n|---|---:|---:|\n");
     let mut table = String::from(
         "| PDF | Lines % | Text % | Order % | Tables | Cells % | Position % | Figures | Same page |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|\n",
@@ -208,6 +209,17 @@ pub fn run(dir: &Path, out: &Path) -> Result<()> {
         writeln!(speeds, "| {name} | {seconds:.6} | {time} |")?;
         eprintln!("{key} {seconds:.6}");
         let want = fs::read_to_string(reference.with_extension("placeholder.md"))?;
+        lengths[0] += want.len();
+        lengths[1] += md.len();
+        lengths[2] += model
+            .export_markdown(
+                ImageMode::Placeholder,
+                docmill::MarkdownOptions {
+                    compact_tables: true,
+                    ..Default::default()
+                },
+            )
+            .len();
         if p.extension().unwrap() != "pdf" {
             let counts = formats
                 .entry(p.extension().unwrap().to_string_lossy().into_owned())
@@ -255,6 +267,11 @@ pub fn run(dir: &Path, out: &Path) -> Result<()> {
         writeln!(result, "| {kind} | {a}/{n} | {b}/{n} |")?
     }
     write!(result, "\n{table}\n{speeds}")?;
+    writeln!(
+        result,
+        "\nPlaceholder UTF-8 bytes across all inputs. Raw {}. Generated {}. Compact {}.",
+        lengths[0], lengths[1], lengths[2]
+    )?;
     fs::write(out, result)?;
     Ok(())
 }

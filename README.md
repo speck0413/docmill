@@ -27,6 +27,13 @@ target/release/docmill convert input.pdf --to text -o converted
 | `--image-export-mode placeholder` | `<!-- image -->` in Markdown, picture nodes without image data in JSON |
 | `-o DIR` or `--output DIR` | Destination directory, current directory by default |
 
+For smaller retrieval payloads, use `--to md --image-export-mode placeholder
+--compact-tables`. This applies Docling's compact table convention, removing
+alignment padding without rewriting values. Add `--page-markers` for
+`<!-- page: N -->` at transitions between pages with provenance. Both flags
+are Markdown-only and off by default. The equivalent graph API is
+`export_markdown(mode, MarkdownOptions { compact_tables: true, page_markers: true })`.
+
 The digest covers decoded pixels. An absolute output directory gives absolute
 image paths. Use a relative directory for portable references. Text ignores
 image mode. Use a fresh directory per attachment, as existing output files can
