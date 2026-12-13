@@ -12,6 +12,7 @@ struct Stats {
     counts: [usize; 4],
     tokens: Bag,
     cells: Bag,
+    positions: Bag,
 }
 fn normalized(t: &str) -> String {
     t.nfkc()
@@ -26,6 +27,7 @@ fn stats(s: &str) -> Stats {
     let mut plain = String::new();
     let mut cell = None;
     let mut image = false;
+    let (mut page, mut table, mut row, mut col) = (0usize, 0, 0, 0);
     for e in Parser::new_ext(s, Options::ENABLE_TABLES) {
         match e {
             Event::Start(Tag::Image { .. }) => {
@@ -34,14 +36,34 @@ fn stats(s: &str) -> Stats {
             }
             Event::End(TagEnd::Image) => image = false,
             Event::Start(Tag::Heading { .. }) => a.counts[0] += 1,
-            Event::Start(Tag::Table(_)) => a.counts[1] += 1,
+            Event::Html(t) if t.starts_with("<!-- page: ") => {
+                if let Some(n) = t.split_whitespace().nth(2).and_then(|s| s.parse().ok()) {
+                    page = n;
+                    table = 0
+                }
+            }
+            Event::Start(Tag::Table(_)) => {
+                a.counts[1] += 1;
+                table += 1;
+                row = 0;
+                col = 0
+            }
+            Event::Start(Tag::TableRow) => {
+                row += 1;
+                col = 0
+            }
+
             Event::Start(Tag::Item) => a.counts[3] += 1,
             Event::Start(Tag::TableCell) => cell = Some(String::new()),
             Event::End(TagEnd::TableCell) => {
                 let v = normalized(&cell.take().unwrap());
                 if !v.is_empty() {
+                    *a.positions
+                        .entry(format!("{page}/{table}/{row}/{col}/{v}"))
+                        .or_default() += 1;
                     *a.cells.entry(v).or_default() += 1
                 }
+                col += 1;
                 plain.push(' ')
             }
             Event::Text(t) | Event::Code(t) if !image => {
@@ -83,7 +105,10 @@ fn files(dir: &Path, v: &mut Vec<PathBuf>) -> Result<()> {
         let p = x.path();
         if x.file_type()?.is_dir() {
             files(&p, v)?
-        } else if p.with_extension("docling.md").is_file() {
+        } else if x.file_type()?.is_file()
+            && !p.to_string_lossy().ends_with(".docling.md")
+            && p.with_extension("docling.md").is_file()
+        {
             v.push(p)
         }
     }
@@ -95,7 +120,7 @@ pub fn run(dir: &Path, out: &Path) -> Result<()> {
     inputs.sort();
     ensure!(!inputs.is_empty(), "no reference pairs");
     let mut table = String::from(
-        "# Corpus evaluation\n\nPercent Dice overlap of normalized adjacent word pairs and of nonempty whole cells, counting repetitions. Counts show generated / reference. A dash means neither has cells.\n\n| File | Text % | Headings | Tables | Figures | List items | Cells % |\n|---|---:|---:|---:|---:|---:|---:|\n",
+        "# Corpus evaluation\n\nPercent Dice overlap of normalized adjacent word pairs and of nonempty whole cells, counting repetitions. Counts show generated / reference. Position also requires the same page, table ordinal on that page, row and column. A dash means neither has cells.\n\n| File | Text % | Headings | Tables | Figures | List items | Cells % | Position % |\n|---|---:|---:|---:|---:|---:|---:|---:|\n",
     );
     for p in inputs {
         let name = p.file_name().unwrap().to_string_lossy();
@@ -107,9 +132,13 @@ pub fn run(dir: &Path, out: &Path) -> Result<()> {
             row += &format!(" {m}/{n} |")
         }
         let score = if a.cells.is_empty() && b.cells.is_empty() {
-            "—".into()
+            "— | —".into()
         } else {
-            format!("{:.2}", dice(&a.cells, &b.cells))
+            format!(
+                "{:.2} | {:.2}",
+                dice(&a.cells, &b.cells),
+                dice(&a.positions, &b.positions)
+            )
         };
         row += &format!(" {score} |\n");
         eprint!("{row}");
@@ -137,4 +166,11 @@ mod tests {
         );
         assert!(dice(&a.tokens, &stats("one three two A B 1 2").tokens) < 100.);
     }
+}
+#[test]
+fn cell_positions_distinguish_reordered_rows() {
+    let a = stats("| a | b |\n|---|---|\n| 1 | 2 |");
+    let b = stats("| a | b |\n|---|---|\n| 2 | 1 |");
+    assert_eq!(dice(&a.cells, &b.cells), 100.);
+    assert_eq!(dice(&a.positions, &b.positions), 50.);
 }
