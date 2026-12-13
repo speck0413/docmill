@@ -207,6 +207,21 @@ impl<'a> Engine<'a> {
                 && let Some(last) = c.page.cells.last_mut()
             {
                 let [l, top, r, b] = last.bbox;
+                // Some producers simulate a heavier face by painting the
+                // same glyph twice, offset by a fraction of a point. Drop
+                // only a matching overprint at the same end of a run.
+                if rotation == 0
+                    && last.font == f.name
+                    && (last.size - size).abs() < 0.01
+                    && (top - bbox[1]).abs() < size * 0.035
+                    && (r - bbox[2]).abs() < size * 0.035
+                    && bbox[2] - bbox[0] > size * 0.1
+                    && l <= bbox[0] + size * 0.035
+                    && last.text.ends_with(&t)
+                {
+                    tm.shift(width, 0.);
+                    return;
+                }
                 if rotation != 0 {
                     let gap = if rotation < 0 {
                         top - bbox[3]
