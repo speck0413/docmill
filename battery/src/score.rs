@@ -171,13 +171,18 @@ fn grid_score(t: &Table, g: &[Vec<String>], s: &mut Score, miss: &mut Vec<String
 fn same_link(actual: &[String], expected: &[String]) -> bool {
     actual.len() == expected.len() && actual.iter().zip(expected).all(|(a, b)| norm(a) == norm(b))
 }
-fn paired(p: &Picture, link: &[String]) -> bool {
+fn paired(rows: &[Vec<String>], link: &[String]) -> bool {
     // Count already unambiguous printed pairs too. No arbitrary co-occurrence.
     if !matches!(link[0].as_str(), "pin" | "component" | "axis") || link.len() != 3 {
         return false;
     }
-    p.rows.iter().any(|row| {
-        row.len() == 2 && norm(&row[0]) == norm(&link[1]) && norm(&row[1]) == norm(&link[2])
+    rows.iter().any(|row| {
+        // A printed axis title with a parenthesized or bracketed unit is
+        // already a complete relation. Require the entire native label.
+        link[0] == "axis"
+            && link[2].starts_with(['(', '['])
+            && row.iter().any(|v| norm(v) == norm(&link[1..].join(" ")))
+            || row.len() == 2 && norm(&row[0]) == norm(&link[1]) && norm(&row[1]) == norm(&link[2])
             || link[0] == "pin"
                 && row.len().is_multiple_of(2)
                 && row
@@ -201,7 +206,36 @@ fn picture_score(f: &Figure, p: &Picture, s: &mut Score, miss: &mut Vec<String>)
             f.rect, p.rect, coverage, iou, p.pixels
         ));
     }
-    let mut labels = p.rows.iter().flatten().map(|v| norm(v)).collect::<Vec<_>>();
+    let nearby = |id: usize| {
+        if p.positions.is_empty() {
+            return true;
+        }
+        let [x, y, u, v] = p.positions[id];
+        let [l, t, r, b] = f.rect;
+        let probe = [l - 3., t - 3., r + 3., b + 3.];
+        covers(probe, [(x + u) * 0.5, (y + v) * 0.5])
+    };
+    let mut i = 0;
+    let rows = p
+        .rows
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|v| {
+                    let here = nearby(i);
+                    i += 1;
+                    // Preserve row positions so filtering cannot create a pair.
+                    if here { norm(v) } else { String::new() }
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let mut labels = rows
+        .iter()
+        .flatten()
+        .filter(|v| !v.is_empty())
+        .cloned()
+        .collect::<Vec<_>>();
     let joined: String = labels.iter().flat_map(|v| v.split_whitespace()).collect();
     for label in &f.labels {
         let pos = labels.iter().position(|v| *v == norm(label));
@@ -221,10 +255,14 @@ fn picture_score(f: &Figure, p: &Picture, s: &mut Score, miss: &mut Vec<String>)
         }
     }
     for link in &f.links {
-        if !s
-            .associations
-            .add(p.links.iter().any(|a| same_link(a, link)) || paired(p, link))
-        {
+        if !s.associations.add(
+            p.links.iter().enumerate().any(|(i, a)| {
+                same_link(a, link)
+                    && p.origins
+                        .get(i)
+                        .is_none_or(|ids| ids.iter().copied().all(nearby))
+            }) || paired(&rows, link),
+        ) {
             miss.push(format!("link {link:?}"));
         }
     }
@@ -425,5 +463,37 @@ mod tests {
         let mut s = Score::default();
         picture_score(&f, &p, &mut s, &mut vec![]);
         assert_eq!((s.labels.hit, s.associations.hit, s.crops.hit), (2, 0, 0));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn montage_cannot_borrow_another_panels_legend() {
+    let f = Figure {
+        rect: [10., 10., 180., 200.],
+        panel: true,
+        labels: vec!["3 V".into()],
+        links: vec![vec!["axis".into(), "Gain".into(), "(dB)".into()]],
+        ..Default::default()
+    };
+    let mut p = Picture {
+        rect: [10., 10., 410., 210.],
+        pixels: [800, 400],
+        rows: vec![vec!["Gain (dB)".into()], vec!["3 V".into()]],
+        positions: vec![[215., 10., 245., 20.], [215., 30., 245., 40.]],
+        ..Default::default()
+    };
+    for x in [0., -140.] {
+        for pos in &mut p.positions {
+            pos[0] += x;
+            pos[2] += x;
+        }
+        let mut s = Score::default();
+        picture_score(&f, &p, &mut s, &mut vec![]);
+        assert_eq!(s.crops.hit, 1);
+        assert_eq!(
+            (s.labels.hit, s.associations.hit),
+            if x == 0. { (0, 0) } else { (1, 1) }
+        );
     }
 }

@@ -16,23 +16,33 @@ pub struct Page {
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Picture {
     pub rect: Rect,
     pub pixels: [u32; 2],
     pub rows: Vec<Vec<String>>,
+    /// Parallel to flattened rows. Retain location even on a montage.
+    pub positions: Vec<Rect>,
     pub links: Vec<Vec<String>>,
+    pub origins: Vec<Vec<usize>>,
     pub spans: Vec<(String, f32, f32)>,
 }
 
 impl Picture {
-    fn read_meta(&mut self, graph: &Value, pic: &Value) {
+    fn read_meta(&mut self, graph: &Value, pic: &Value, height: f32) {
         let labels = pic["children"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(|r| graph.pointer(r["$ref"].as_str()?.strip_prefix('#')?))
             .filter(|t| t["label"] == "text")
-            .map(|t| t["text"].as_str().unwrap().to_string())
+            .map(|t| {
+                let b = &t["prov"][0]["bbox"];
+                assert_eq!(b["coord_origin"], "BOTTOMLEFT");
+                let [l, t0, r, b] = ["l", "t", "r", "b"].map(|k| b[k].as_f64().unwrap() as f32);
+                self.positions.push([l, height - t0, r, height - b]);
+                t["text"].as_str().unwrap().to_string()
+            })
             .collect::<Vec<_>>();
         let mut pos = 0;
         for len in pic["meta"]["docmill__label_rows"]
@@ -51,9 +61,11 @@ impl Picture {
             .flatten()
         {
             let mut a = vec![link["kind"].as_str().unwrap().to_owned()];
-            for i in link["labels"].as_array().unwrap() {
-                a.push(labels[i.as_u64().unwrap() as usize].clone());
+            let ids: Vec<usize> = serde_json::from_value(link["labels"].clone()).unwrap();
+            for &i in &ids {
+                a.push(labels[i].clone())
             }
+            self.origins.push(ids);
             if let Some([x1, x2]) = link
                 .get("span")
                 .and_then(|v| serde_json::from_value::<[f32; 2]>(v.clone()).ok())
@@ -101,7 +113,7 @@ pub fn pages(doc: &Document, selected: &BTreeSet<usize>) -> BTreeMap<usize, Page
                         let a = &doc.assets[*asset];
                         p.pixels = [a.width, a.height];
                     }
-                    p.read_meta(&graph, pic);
+                    p.read_meta(&graph, pic, page.height);
                     let s = p
                         .rows
                         .iter()

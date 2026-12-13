@@ -137,7 +137,22 @@ pub(super) fn write(pages: &[Plate], variant: u64) -> Vec<u8> {
             page.dx, page.dy, page.ops
         );
         let content = d.add_object(Stream::new(dictionary! {}, code.into_bytes()));
-        let id=d.add_object(dictionary!{"Type"=>"Page","Parent"=>parent,"MediaBox"=>vec![0.into(),0.into(),width.into(),height.into()],"Rotate"=>rotate,"Contents"=>content});
+        let mut item = dictionary! {"Type"=>"Page","Parent"=>parent,"MediaBox"=>vec![0.into(),0.into(),width.into(),height.into()],"Rotate"=>rotate,"Contents"=>content};
+        let mut links = vec![];
+        for &[l, t, r, b] in &page.links {
+            let [l, t, r, b] = [l + page.dx, t + page.dy, r + page.dx, b + page.dy];
+            let pos = if page.turn {
+                [t, l, b, r]
+            } else {
+                [l, H - b, r, H - t]
+            };
+            let id=d.add_object(dictionary!{"Type"=>"Annot","Subtype"=>"Link","Rect"=>pos.into_iter().map(Object::from).collect::<Vec<_>>(),"A"=>dictionary!{"S"=>"URI","URI"=>Object::string_literal("https://example.org/help")}});
+            links.push(id.into());
+        }
+        if !links.is_empty() {
+            item.set("Annots", links);
+        }
+        let id = d.add_object(item);
         kids.push(id.into());
     }
     d.objects.insert(
@@ -160,11 +175,17 @@ pub(super) struct Plate {
     dy: f32,
     turn: bool,
     ops: String,
+    links: Vec<[f32; 4]>,
     vocab: String,
 }
 impl Plate {
     pub fn new(n: usize, r: &mut Rng) -> Self {
-        let dx = r.range(-12., 12.) * if n <= 3 { 0.14 } else { 1. };
+        let dx = r.range(-12., 12.)
+            * if n <= 3 || (23..=25).contains(&n) {
+                0.14
+            } else {
+                1.
+            };
         let dy = r.range(-9., 9.);
         let font = ["H", "T", "M"][r.int(3)];
         let mut p = Self {
@@ -178,6 +199,7 @@ impl Plate {
             size: r.range(8., 11.),
             font,
             ops: String::new(),
+            links: vec![],
             vocab: String::new(),
         };
         p.text("B", 9., 42. - dx, 30. - dy, "Engineering samples");
@@ -259,5 +281,33 @@ impl Plate {
         self.case.file = name.into();
         self.case.vocabulary = Some(std::mem::take(&mut self.vocab));
         self.case.validate();
+    }
+}
+
+impl Plate {
+    pub fn linked_footer(&mut self, r: &mut Rng) {
+        self.text("B", 16., 53., 119., "Electrical measurements");
+        self.text(
+            "H",
+            11.,
+            53.,
+            147.,
+            "Check the specification for the applied voltage.",
+        );
+        self.text("H", 9., 53., 645., "Calibration information");
+        self.links.push([51., 635., 171., 648.]);
+        self.case.must.push("Calibration information".into());
+        self.line(
+            44. - self.dx,
+            730. - self.dy,
+            568. - self.dx,
+            730. - self.dy,
+        );
+        let x = r.range(81., 137.);
+        self.text("H", 8., x, 749. - self.dy, "Contact the editor");
+        self.links
+            .push([x - 1., 738. - self.dy, x + 87., 752. - self.dy]);
+        self.case.forbid.push("Contact the editor".into());
+        self.case.no_figures = true;
     }
 }

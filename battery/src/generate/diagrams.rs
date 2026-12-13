@@ -188,7 +188,7 @@ pub(super) fn timing(p: &mut Plate, r: &mut Rng) {
 
 pub(super) fn plot(p: &mut Plate, r: &mut Rng) {
     let mut f = Figure {
-        rect: [80., 159., 549., 534.],
+        rect: [68., 157., 549., 534.],
         ..Figure::default()
     };
     let mut series = strings(&["Cold", "Warm"]);

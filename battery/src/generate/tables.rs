@@ -264,3 +264,306 @@ pub(super) fn register(p: &mut Plate, r: &mut Rng) {
     table.fields = fields;
     p.case.tables.push(table);
 }
+
+/// An inline code background is part of one cell, including when every
+/// occurrence of the same token has the same left and right edge.
+fn token(p: &mut Plate, x: f32, y: f32, value: &str) {
+    let width = 0.6 * p.size * value.len() as f32;
+    let top = y - p.size * 0.86;
+    p.raw(&format!(
+        "q 0.94 g {} {top} {} {} re f Q",
+        x - 0.7,
+        width + 1.4,
+        p.size * 1.2
+    ));
+    p.text("M", p.size, x, y, value)
+}
+
+pub(super) fn decorated(p: &mut Plate, r: &mut Rng, wide: bool) {
+    let cols = if wide { 4 } else { 2 };
+    let width = 512. / cols as f32;
+    let left = 48.;
+    let top = r.range(140., 300.);
+    let h = r.range(15., 20.);
+    let row = |i: usize| top + h * i as f32;
+    let x = |i: usize| left + width * i as f32;
+    let n = 9;
+    let filled = r.int(2) == 0;
+    let mut grid = Vec::new();
+    for i in 0..=n {
+        p.rule(filled, left, row(i), x(cols), row(i));
+    }
+    for j in 0..=cols {
+        let delay = usize::from(wide && j > 0 && j < cols);
+        p.rule(filled, x(j), row(delay), x(j), row(n));
+    }
+    if wide {
+        let t = "Supported instructions";
+        p.text("B", p.size, left + 4., top + h * 0.72, t);
+        grid.push(vec![t.into(); cols]);
+    } else {
+        p.text("B", p.size, left + 4., top + h * 0.72, "Channel");
+        p.text("B", p.size, x(1) + 4., top + h * 0.72, "Source");
+        grid.push(strings(&["Channel", "Source"]));
+    }
+    for i in 1..n {
+        let y = row(i) + h * 0.72;
+        let mut cells = vec![];
+        for j in 0..cols {
+            let val = if wide {
+                format!("OP_{:02}", r.int(97))
+            } else if j == 0 {
+                i.to_string()
+            } else {
+                format!("EDGE_LINE_{}", r.int(8))
+            };
+            if !wide && j == 0 {
+                p.text("H", p.size, x(j) + 4., y, &val)
+            } else if !wide && i % 2 == 0 {
+                let flag = format!(".FLAG_{i}");
+                token(p, x(j) + 4., y, &val);
+                let start = x(j) + 4. + 0.6 * p.size * val.len() as f32;
+                token(p, start + 0.2 * p.size, y, &flag);
+                p.word(&format!("{val}{flag}"));
+                cells.push(format!("{val}{flag}"));
+                continue;
+            } else {
+                token(p, x(j) + 4., y, &val)
+            }
+            cells.push(val);
+        }
+        grid.push(cells);
+    }
+    p.case.tables.push(Table::grid(&grid));
+}
+
+pub(super) fn divided(p: &mut Plate, r: &mut Rng) {
+    let x = [43., 183., 271., 552.];
+    let h = r.range(19., 28.);
+    let top = r.range(115., 315.);
+    let y = |i: usize| top + h * i as f32;
+    let mut grid = vec![strings(&["Mode", "Code", "Details"])];
+    let filled = r.int(2) == 0;
+    for x in x {
+        p.rule(filled, x, top, x, y(9));
+    }
+    for i in 0..=9 {
+        p.rule(
+            filled,
+            if i == 0 || i % 2 == 1 { x[0] } else { x[1] },
+            y(i),
+            x[3],
+            y(i),
+        );
+    }
+    for (j, head) in grid[0].iter().enumerate() {
+        p.text("B", p.size, x[j] + 4., top + h * 0.7, head)
+    }
+    for i in 0..4 {
+        let mode = format!("Channel {}", r.int(96));
+        p.label(x[0] + 4., y(2 * i + 2) + 3., &mode);
+        for j in 0..2 {
+            let code = format!("X{:02}", r.int(80));
+            let desc = format!("Mode {i} selects input {}", r.int(80));
+            let base = y(i * 2 + 1 + j) + h * 0.7;
+            token(p, x[1] + 4., base, &code);
+            p.label(x[2] + 4., base, &desc);
+            grid.push(vec![mode.clone(), code, desc])
+        }
+    }
+    p.case.tables.push(Table::grid(&grid))
+}
+
+/// Three pages of a continued table. The first continuation has no heading,
+/// no serial keys, and identical rails. The last is a continuation of one
+/// tall numbered cell, with no horizontal ruling between consecutive items.
+pub(super) fn events(p: &mut Plate, r: &mut Rng, part: usize) {
+    let x = [49., 115., 440., 504., 563.];
+    let top = if part == 0 { 456. } else { 69. };
+    let height = if part == 0 {
+        278.
+    } else if part == 1 {
+        660.
+    } else {
+        335.
+    };
+    let bottom = top + height;
+    let mut grid = vec![strings(&["Field", "Description", "Access", "Initial"])];
+    for t in &grid[0] {
+        p.word(t)
+    }
+    for a in x {
+        p.line(a, top, a, bottom)
+    }
+    p.line(x[0], top, x[4], top);
+    p.line(x[0], bottom, x[4], bottom);
+    if part < 2 {
+        let n = if part == 0 { 9 } else { 16 };
+        let h = height / n as f32;
+        for i in 0..n {
+            if i > 0 {
+                p.line(x[0], top + h * i as f32, x[4], top + h * i as f32)
+            }
+            let head = i == 0 && part == 0;
+            if !head {
+                grid.push(vec![
+                    format!("{}:{}", r.int(8) + 8, r.int(8)),
+                    format!("Selected input for group {}", r.int(71)),
+                    "RW".into(),
+                    format!("{:02}", r.int(16)),
+                ]);
+            }
+            for (j, t) in grid.last().unwrap().iter().enumerate() {
+                p.text(
+                    if head { "B" } else { "H" },
+                    p.size,
+                    x[j] + 4.,
+                    top + i as f32 * h + 16.,
+                    t,
+                )
+            }
+        }
+    } else {
+        let start = r.int(12) + 1;
+        for i in 0..18 {
+            let k = start + i;
+            let t = format!("path_{}_event_{}", r.int(8), r.int(12));
+            let y = top + 15. + 18. * i as f32;
+            p.text("B", p.size, x[1] + 5., y, &k.to_string());
+            p.text(
+                "H",
+                p.size,
+                x[1] + 6. + p.size * (0.6 * k.to_string().len() as f32 + 0.4),
+                y,
+                &t,
+            );
+            p.case.separate.push(format!("{k} {t}"));
+            grid.push(vec![
+                String::new(),
+                format!("{k} {t}"),
+                String::new(),
+                String::new(),
+            ]);
+        }
+    }
+    p.case.tables.push(Table::grid(&grid));
+}
+
+/// The PDF paints a whole row through a single text command by stretching
+/// the spaces. Geometry must be retained inside a text-show operation.
+pub(super) fn tabs(p: &mut Plate, r: &mut Rng) {
+    let x = [46., 204., 295., 366., 441., 511., 566.];
+    let top = r.range(138., 225.);
+    let h = r.range(22., 29.);
+    let mut grid = vec![strings(&[
+        "Parameter",
+        "Condition",
+        "Min",
+        "Typ",
+        "Max",
+        "Unit",
+    ])];
+    for i in 0..=9 {
+        let y = top + h * i as f32;
+        p.rule(true, x[0], y, x[6], y);
+        if i == 9 {
+            break;
+        }
+        for (j, &a) in x.iter().enumerate() {
+            if i == 0 && j < 6 {
+                p.text("B", p.size, a + 3., y + 16., &grid[0][j])
+            }
+            p.rule(true, a, y + 0.5, a, y + h - 0.5)
+        }
+        if i == 0 {
+            continue;
+        }
+        let name = format!("Gain {i}");
+        let cond = format!("V={}", r.int(10));
+        let val = (10 + r.int(90)).to_string();
+        let unit = "mV";
+        let col = 2 + (i % 3);
+        let base = y + 16.;
+        p.label(x[0] + 4., base, &name);
+        let space = x[col] - x[1] - 24.;
+        p.raw(&format!(
+            "BT /M 10 Tf {space} Tw 1 0 0 -1 {} {base} Tm ({cond} {val} ) Tj 0 Tw ET",
+            x[1] + 4.
+        ));
+        p.word(&cond);
+        p.word(&val);
+        // Large Tc on a leading space moves the unit into the next cell.
+        p.raw(&format!("BT /M 10 Tf 0 Tw 11 Tc 1 0 0 -1 {} {base} Tm ( m) Tj 0 Tc 1 0 0 -1 {} {base} Tm (V) Tj ET", x[5]-10.,x[5]+13.));
+        p.word(unit);
+        let mut values = vec![
+            name,
+            cond,
+            String::new(),
+            String::new(),
+            String::new(),
+            unit.to_owned(),
+        ];
+        values[col] = val;
+        grid.push(values);
+    }
+    p.case.tables.push(Table::grid(&grid));
+}
+
+/// Two tables with the same outer rails separated by body text and
+/// a small decoration exactly in line with the outer border.
+pub(super) fn interrupted(p: &mut Plate, r: &mut Rng) {
+    let left = 53.;
+    let right = 548.;
+    let start = r.range(155., 220.);
+    let h = 31.;
+    for k in 0..2 {
+        let x = [left, 165. + k as f32 * 15., 376., right];
+        let top = start + 206. * k as f32;
+        let head = if k == 0 {
+            ["Name", "Expression", "Sample"]
+        } else {
+            ["Output", "Destination", "Level"]
+        };
+        let mut g = vec![strings(&head)];
+        for a in x {
+            p.line(a, top, a, top + 4. * h)
+        }
+        for i in 0..=4 {
+            let y = top + h * i as f32;
+            p.line(left, y, right, y);
+            if i == 4 {
+                break;
+            }
+            if i > 0 {
+                let name = if i == 1 && k == 0 {
+                    "输入电压".into()
+                } else {
+                    format!("Q{}", r.int(7))
+                };
+                g.push(vec![
+                    name,
+                    format!("Line {k} source {i}"),
+                    format!("{}", r.int(50)),
+                ]);
+            }
+            for (j, s) in g.last().unwrap().iter().enumerate() {
+                if i == 1 && k == 0 && j == 0 {
+                    p.raw(&format!("BT /C 10 Tf 1 0 0 -1 62 {} Tm <02020203> Tj 1 0 0 -1 62 {} Tm <02040205> Tj ET",y+12.,y+24.));
+                    p.word(s);
+                } else {
+                    p.text(
+                        if i == 0 { "B" } else { "H" },
+                        p.size,
+                        x[j] + 4.,
+                        y + 19.,
+                        s,
+                    )
+                }
+            }
+        }
+        p.case.tables.push(Table::grid(&g));
+    }
+    p.rect(right - 34., start + 161., 34., 8.);
+    p.text("H", 10., left, start + 168., "All levels are typical.");
+    p.case.must.push("All levels are typical.".into());
+}

@@ -9,7 +9,7 @@ use pdf::Plate;
 use std::fmt::Write;
 
 pub const BOOKS: usize = 32;
-pub const PAGES: usize = 19;
+pub const PAGES: usize = 30;
 pub const TRAIN: usize = 24;
 pub const SEED: u64 = 0x6b71_5ca2_a311_94e8;
 
@@ -247,6 +247,42 @@ pub fn book(index: usize) -> (Vec<u8>, Vec<Case>) {
                 signs(&mut p, &mut r);
                 "subset-signs"
             }
+            19 | 20 => {
+                tables::decorated(&mut p, &mut r, i == 19);
+                if i == 19 {
+                    "spanning-title"
+                } else {
+                    "ruled-code"
+                }
+            }
+            21 => {
+                tables::divided(&mut p, &mut r);
+                "rowspan"
+            }
+            22..=24 => {
+                tables::events(&mut p, &mut r, i - 22);
+                ["event-header", "event-bare", "event-list"][i - 22]
+            }
+            25 => {
+                tables::tabs(&mut p, &mut r);
+                "stretched"
+            }
+            26 => {
+                tables::interrupted(&mut p, &mut r);
+                "interrupted"
+            }
+            27 => {
+                contents(&mut p, &mut r);
+                "contents"
+            }
+            28 => {
+                overprint(&mut p, &mut r);
+                "overprint"
+            }
+            29 => {
+                p.linked_footer(&mut r);
+                "links"
+            }
             _ => unreachable!(),
         };
         p.finish(&file, cat);
@@ -285,5 +321,99 @@ fn signs(p: &mut Plate, r: &mut Rng) {
         p.text("H", 12., x + 12., y, &t);
         p.case.must.push(format!("{sign}{t}"));
     }
+    p.case.no_figures = true;
+}
+
+fn contents(p: &mut Plate, r: &mut Rng) {
+    p.text("B", 15., 236., 94., "Contents");
+    let mut items = strings(&[
+        "Power",
+        "Configuration",
+        "Diagram",
+        "Legend",
+        "Extended data",
+        "Safety",
+        "Storage",
+        "Outputs",
+        "Modes",
+        "Wiring",
+        "Ordering",
+        "Parts",
+    ]);
+    for i in 0..items.len() {
+        let j = r.int(items.len());
+        items.swap(i, j);
+    }
+    for (i, item) in items.iter().enumerate() {
+        let x = 53. + (i / 6) as f32 * r.range(264., 271.);
+        let y = 129. + (i % 6) as f32 * 18. + r.range(-0.9, 0.9);
+        let id = (i + 1).to_string();
+        p.text("B", 10., x, y, &id);
+        p.text("H", 10., x + 18., y, &item[..1]);
+        p.text("H", 10., x + r.range(23.5, 25.3), y, &item[1..]);
+        let n = (3 + i * 5 + r.int(4)).to_string();
+        if i % 2 == 0 {
+            p.text("H", 10., x + 104., y, "............................");
+        } else {
+            for j in 0..20 {
+                p.text("H", 10., x + 104. + 5. * j as f32, y, ".");
+            }
+        }
+        p.text("H", 10., x + 222., y, &n);
+        p.case.separate.push(item.to_string());
+        p.word(item);
+    }
+    p.text("B", 13., 52., 294., "Release notes");
+    p.text(
+        "H",
+        11.,
+        52.,
+        319.,
+        "See section 4 for changes to the oscillator.",
+    );
+    p.case.separate.push("Release notes".into());
+    p.case.must.push("section 4".into());
+    p.case.no_tables = true;
+    p.case.no_figures = true;
+}
+
+fn overprint(p: &mut Plate, r: &mut Rng) {
+    // Faux bold. The second pass is interleaved with the first,
+    // or a contiguous run. Identical adjacent codes in real text stay.
+    let x = r.range(50., 130.);
+    let sz = r.range(10., 15.);
+    for i in 0..4 {
+        let y = 135. + 32. * i as f32;
+        let k = i * 2;
+        let text = pdf::HAN[k..k + 4].iter().map(|v| v.1).collect::<String>();
+        let offset = r.range(0.05, 0.24);
+        let mut codes = String::new();
+        for j in 0..4 {
+            let a = x + j as f32 * sz;
+            let code = 512 + k + j;
+            write!(codes, "{code:04X}").unwrap();
+            p.raw(&format!(
+                "BT /C {sz} Tf 1 0 0 -1 {a} {y} Tm <{code:04X}> Tj ET"
+            ));
+            if i % 2 == 0 {
+                p.raw(&format!(
+                    "BT /C {sz} Tf 1 0 0 -1 {} {y} Tm <{code:04X}> Tj ET",
+                    a + offset
+                ));
+            }
+        }
+        if i % 2 == 1 {
+            p.raw(&format!(
+                "BT /C {sz} Tf 1 0 0 -1 {} {y} Tm <{codes}> Tj ET",
+                x + offset
+            ));
+        }
+        p.case.must.push(text.clone());
+        p.case.forbid.push(text.repeat(2));
+        p.word(&text);
+    }
+    p.raw("BT /C 12 Tf 1 0 0 -1 72 352 Tm <020302030201> Tj ET");
+    p.word("入入文");
+    p.case.must.push("入入文".into());
     p.case.no_figures = true;
 }

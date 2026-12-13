@@ -318,3 +318,25 @@ fn subset_signs_are_distinct_and_stay_with_the_number() {
     let (s, miss) = score(c, p.get(&c.page));
     assert_eq!(s.text.hit, s.text.total, "{miss:?}");
 }
+
+#[cfg(test)]
+#[test]
+fn cell_values_paths_and_shapes_survive_conversion() {
+    // Includes both a repeated and an omitted heading, a page break
+    // inside a list, partially ruled spans and short shaded rectangles.
+    let (bytes, cases) = generate::book(5);
+    let selected = cases
+        .iter()
+        .filter(|c| !c.tables.is_empty())
+        .map(|c| c.page)
+        .collect();
+    let doc = convert_bytes(&bytes, "grids.pdf", &Options::default()).unwrap();
+    let observed = pages(&doc, &selected);
+    for case in cases.iter().filter(|c| !c.tables.is_empty()) {
+        let (s, miss) = score(case, observed.get(&case.page));
+        assert_eq!(s.cells.hit, s.cells.total, "{} {miss:?}", case.category);
+        assert_eq!(s.shape.hit, s.shape.total);
+        assert_eq!(s.associations.hit, s.associations.total);
+        assert_eq!(s.wrong, 0);
+    }
+}
