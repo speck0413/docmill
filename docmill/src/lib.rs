@@ -260,6 +260,21 @@ fn fence(s: &str, min: usize) -> String {
     }
     f
 }
+// The pinned tabulate counts Unicode scalars (including format controls).
+// Use Python-style digit separators for alignment only. Never reformat a value.
+fn numeric(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'_'
+            && (i == 0
+                || !bytes[i - 1].is_ascii_digit()
+                || !bytes.get(i + 1).is_some_and(u8::is_ascii_digit))
+        {
+            return false;
+        }
+    }
+    s.replace('_', "").parse::<f64>().is_ok()
+}
 fn table(rows: &[Vec<String>]) -> String {
     let n = rows.iter().map(Vec::len).max().unwrap_or(0);
     if n == 0 {
@@ -273,11 +288,9 @@ fn table(rows: &[Vec<String>]) -> String {
         let mut r = vec![String::new(); n];
         for (j, v) in row.iter().enumerate() {
             r[j] = v.trim().replace(['\r', '\n'], " ").replace('|', "&#124;");
-            widths[j] = widths[j].max(
-                unicode_width::UnicodeWidthStr::width(r[j].as_str()) + if i == 0 { 2 } else { 0 },
-            );
+            widths[j] = widths[j].max(r[j].chars().count() + if i == 0 { 2 } else { 0 });
             present[j] |= i > 0 && !r[j].is_empty();
-            if i > 0 && !r[j].is_empty() && r[j].parse::<f64>().is_err() {
+            if i > 0 && !r[j].is_empty() && !numeric(&r[j]) {
                 right[j] = false
             }
         }
@@ -287,8 +300,7 @@ fn table(rows: &[Vec<String>]) -> String {
     for (i, r) in grid.iter().enumerate() {
         let mut line = String::from("|");
         for (j, v) in r.iter().enumerate() {
-            let w =
-                widths[j] + v.chars().count() - unicode_width::UnicodeWidthStr::width(v.as_str());
+            let w = widths[j];
             line += &if right[j] && present[j] {
                 format!(" {v:>w$} |")
             } else {

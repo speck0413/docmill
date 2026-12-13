@@ -195,9 +195,11 @@ impl<'a> Writer<'a> {
             self.page = page;
             parts.push(format!("<!-- page: {page} -->"))
         }
-        for cap in array(&n["captions"]) {
-            if let Some(v) = self.resolve(cap) {
-                parts.push(self.node(v, depth + 1, true, level))
+        if label != "code" {
+            for cap in array(&n["captions"]) {
+                if let Some(v) = self.resolve(cap) {
+                    parts.push(self.node(v, depth + 1, true, level))
+                }
             }
         }
         let mut children = array(&n["children"]);
@@ -288,7 +290,16 @@ impl<'a> Writer<'a> {
             value = format!("{pad}{m} {}", value.replace('\n', &format!("\n{pad}")))
         }
         parts.push(value);
-        for r in array(&n["footnotes"]).iter().chain(children) {
+        let trailing = if label == "code" {
+            array(&n["captions"])
+        } else {
+            &[]
+        };
+        for r in array(&n["footnotes"])
+            .iter()
+            .chain(trailing)
+            .chain(children)
+        {
             if let Some(child) = self.resolve(r) {
                 let nested = usize::from(label == "list_item" && child["label"] == "list");
                 parts.push(self.node(child, depth + 1, label == "inline", level + nested))

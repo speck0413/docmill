@@ -18,7 +18,7 @@ Direct uses
 * fax handles Group 4 scans. image decodes raster formats and writes PNG. base64 reads inline data URLs.
 * unicode-normalization provides NFKC for the evaluator.
 * serde_json represents DoclingDocument nodes and reads reference metadata.
-* sha2 hashes inputs and raw image pixels. unicode-width measures Markdown table columns.
+* sha2 hashes inputs and raw image pixels.
 
 * hayro renders PDFs with vello_cpu, including vector paths, embedded
   bitmaps and glyphs. hayro-font includes PDFium/Foxit fonts and hayro-cmap
@@ -255,7 +255,6 @@ the MPL-2.0 CSS dependencies.
 | unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 |
 | unicode-normalization | 0.1.26 | (MIT OR Apache-2.0) AND Unicode-3.0 |
 | unicode-properties | 0.1.5 | (MIT OR Apache-2.0) AND Unicode-3.0 |
-| unicode-width | 0.2.3 | MIT OR Apache-2.0 |
 | utf-8 | 0.7.6 | MIT OR Apache-2.0 |
 | vello_common | 0.4.0 | Apache-2.0 OR MIT |
 | vello_cpu | 0.4.0 | Apache-2.0 OR MIT |
