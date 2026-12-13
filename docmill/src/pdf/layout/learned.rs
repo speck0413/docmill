@@ -214,8 +214,57 @@ fn physical_tables(c: &mut Canvas) {
         }) {
             continue;
         }
+        // A confident picture with drawn evidence (curves, slanted strokes,
+        // an embedded bitmap, or dense linework with little text such as
+        // histogram bars) is a drawing even where ruled frames surround
+        // it: plots in a layout grid, a drawing beside a table, a reflow
+        // chart in a test-method cell. A table's rules frame its text.
+        let graphic = |r: &heron::Region| {
+            let within = |set: &[[f32; 4]]| {
+                set.iter()
+                    .filter(|&&d| figures::inside(r.rect, d))
+                    .take(400)
+                    .count()
+            };
+            let words = c
+                .page
+                .cells
+                .iter()
+                .filter(|p| !p.text.trim().is_empty() && figures::inside(r.rect, p.bbox))
+                .count();
+            let marks = within(&c.marks);
+            post::LABELS[r.label] == Picture
+                && r.score > Picture.threshold()
+                && (c.pics.iter().any(|(p, _)| figures::inside(r.rect, *p))
+                    || within(&c.diagonals) >= 3
+                    || marks >= 40 && marks >= 4 * words)
+        };
+        let pictured = c
+            .detected
+            .iter()
+            .filter(|r| graphic(r) && post::coverage(r.rect, rect) > 0.5)
+            .map(|r| post::coverage(rect, r.rect))
+            .sum::<f32>();
+        // Where drawings fill the frame and the model sees no table over
+        // the whole of it, the frame is page layout, not a table.
+        if pictured > 0.3
+            && !c.detected.iter().any(|r| {
+                matches!(post::LABELS[r.label], Table | Index)
+                    && r.score > Table.threshold()
+                    && post::coverage(rect, r.rect) > 0.8
+            })
+        {
+            continue;
+        }
+        let keep = c
+            .detected
+            .iter()
+            .map(|r| graphic(r) && post::coverage(rect, r.rect) < 0.6)
+            .collect::<Vec<_>>();
+        let mut keep = keep.into_iter();
         c.detected.retain(|r| {
-            !matches!(post::LABELS[r.label], Picture | Table | Index)
+            keep.next().unwrap()
+                || !matches!(post::LABELS[r.label], Picture | Table | Index)
                 || post::coverage(r.rect, rect) < 0.65 && post::coverage(rect, r.rect) < 0.8
         });
         c.detected.push(heron::Region {
@@ -382,6 +431,7 @@ pub(super) fn assemble(
     crops: &mut figures::Crops,
     base: f32,
     running: impl Fn(&Cell, f32) -> bool,
+    extra: Option<&[(Option<usize>, Rect)]>,
 ) -> bool {
     if c.detected.is_empty() || contents::detected(&c.page) {
         return false;
@@ -476,6 +526,49 @@ pub(super) fn assemble(
             let b = page.cells[i].bbox;
             visible.retain(|r| post::coverage(r.rect, b) < 0.7);
             visible.push(region(Caption, b));
+        }
+    }
+    // Linework heuristics may find a drawing the model missed. Add it
+    // only where no detected picture or table already claims the area.
+    // One exception: a model picture enclosing two or more separately
+    // drawn regions (figures side by side, a drawing above its dimension
+    // table) is less specific than those regions. Native tables among
+    // them stay tables.
+    let extra = extra.unwrap_or_default();
+    let mut split = vec![];
+    visible.retain(|r| {
+        if post::LABELS[r.label] != Picture {
+            return true;
+        }
+        let inner = extra
+            .iter()
+            .map(|e| e.1)
+            .filter(|&e| post::coverage(e, r.rect) > 0.9)
+            .collect::<Vec<_>>();
+        if inner.len() >= 2 {
+            split.extend(inner);
+            return false;
+        }
+        true
+    });
+    split.retain(|&e| !c.tables.iter().any(|(t, _)| post::coverage(e, *t) > 0.5));
+    for rect in split {
+        visible.push(heron::Region {
+            label: post::LABELS.iter().position(|&l| l == Picture).unwrap(),
+            score: 1.,
+            rect,
+        });
+    }
+    for &(_, rect) in extra {
+        if !visible.iter().any(|r| {
+            matches!(post::LABELS[r.label], Picture | Table | Index)
+                && (post::coverage(rect, r.rect) > 0.2 || post::coverage(r.rect, rect) > 0.2)
+        }) {
+            visible.push(heron::Region {
+                label: post::LABELS.iter().position(|&l| l == Picture).unwrap(),
+                score: 1.,
+                rect,
+            });
         }
     }
     // A detector can include the preceding table's note in a plot.

@@ -668,19 +668,25 @@ pub(super) fn assemble(
             if pdf.is_some() {
                 figures::images::consolidate(&mut c);
             }
-            let panels = figures::panels::find(&c)
-                .map(|v| v.into_iter().map(|(i, r)| (Some(i), r)).collect())
-                .or_else(|| figures::vectors::find(&c));
+            let panels: Option<figures::vectors::Regions> = figures::panels::find(&c)
+                .map(|v| v.into_iter().map(|(i, r)| (Some(i), r)).collect());
+            // Vector heuristics locate drawings from linework alone. With a
+            // layout model they only add drawings the model did not see:
+            // its boxes decide wherever both found something.
+            let vectors = panels
+                .is_none()
+                .then(|| figures::vectors::find(&c))
+                .flatten();
             #[cfg(feature = "full")]
             if pdf.is_some()
                 && panels.is_none()
-                && learned::assemble(d, &mut c, &mut crops, base, running)
+                && learned::assemble(d, &mut c, &mut crops, base, running, vectors.as_deref())
             {
                 finish_page(d, c.page, &c.rules, &c.strokes);
                 options.completed(d.pages.len(), count)?;
                 continue;
             }
-            let mut placed = figures::extract(d, &mut c, &mut crops, panels);
+            let mut placed = figures::extract(d, &mut c, &mut crops, panels.or(vectors));
             crops.remaining(d, &mut c);
             let mut page = c.page;
             placed.extend(c.pics.into_iter().map(|(r, b)| (r[1], b, r)));
