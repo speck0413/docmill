@@ -181,7 +181,9 @@ fn paired(rows: &[Vec<String>], link: &[String]) -> bool {
         // already a complete relation. Require the entire native label.
         link[0] == "axis"
             && link[2].starts_with(['(', '['])
-            && row.iter().any(|v| norm(v) == norm(&link[1..].join(" ")) || norm(v)==norm(&link[1..].concat()))
+            && row.iter().any(|v| {
+                norm(v) == norm(&link[1..].join(" ")) || norm(v) == norm(&link[1..].concat())
+            })
             || row.len() == 2 && norm(&row[0]) == norm(&link[1]) && norm(&row[1]) == norm(&link[2])
             || link[0] == "pin"
                 && row.len().is_multiple_of(2)
