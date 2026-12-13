@@ -557,3 +557,60 @@ fn conversion_export_failure_does_not_unwind_into_a_host() {
         Err(e) => panic!("unexpected failure: {e}"),
     }
 }
+
+#[test]
+fn sole_measurements_require_both_number_and_unit() {
+    let tmp = Temp::new();
+    let lib = Library::create(tmp.file()).unwrap();
+    for text in [
+        "35µA", "35 μA", "35 uA", "0.35uA", "35mA", "2.2MΩ", "2.2mΩ", "35 mV",
+    ] {
+        lib.add_bytes(text.as_bytes(), "sample.md", &Default::default())
+            .unwrap();
+    }
+    let opts = SearchOptions {
+        limit: 20,
+        ..Default::default()
+    };
+    let docs = |q: &str| {
+        let mut ids = lib
+            .search(q, &opts)
+            .unwrap()
+            .into_iter()
+            .map(|h| h.doc_id)
+            .collect::<Vec<_>>();
+        ids.sort();
+        ids
+    };
+    for q in ["35µA", "35 uA", "35μA"] {
+        assert_eq!(docs(q), [1, 2, 3], "{q}")
+    }
+    assert_eq!(docs("35"), [1, 2, 3, 5, 8]);
+    assert_eq!(docs("ua"), [1, 2, 3, 4]);
+    assert_eq!(docs("2.2 mohm"), [7]);
+    assert_eq!(docs("2.2 Mohm"), [6]);
+    assert_eq!(docs("2.2 megaohms"), [6]);
+    assert_eq!(docs("2.2 mΩ"), [7]);
+    assert!(docs("35kΩ").is_empty());
+}
+
+#[test]
+fn part_suffixes_and_signed_pins_are_whole_terms() {
+    let tmp = Temp::new();
+    let lib = Library::create(tmp.file()).unwrap();
+    for s in ["PZ451-Q2.A V+", "PZ451-Q2.B V-", "PZ451-E2.B VREF"] {
+        lib.add_bytes(s.as_bytes(), "part.md", &Default::default())
+            .unwrap();
+    }
+    for (q, id) in [
+        ("PZ451-Q2.A", 1),
+        ("pz451-q2.b", 2),
+        ("PZ451-E2.B", 3),
+        ("V+", 1),
+        ("v-", 2),
+    ] {
+        let hits = lib.search(q, &Default::default()).unwrap();
+        assert_eq!(hits.len(), 1, "{q}: {hits:?}");
+        assert_eq!(hits[0].doc_id, id);
+    }
+}

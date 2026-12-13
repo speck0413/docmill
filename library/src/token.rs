@@ -6,7 +6,7 @@ pub const MAX_TERM: usize = 128;
 fn unit(s: &str) -> bool {
     if matches!(
         s,
-        "°" | "°c" | "°f" | "%" | "db" | "dbm" | "rpm" | "mil" | "bit" | "bits" | "ppm"
+        "°" | "°c" | "°f" | "%" | "db" | "dbm" | "rpm" | "mil" | "bit" | "bits" | "ppm" | "megaohm"
     ) {
         return true;
     }
@@ -76,20 +76,43 @@ fn quantity(s: &str) -> Option<(&str, &str)> {
     (suffix.is_empty() || unit(suffix)).then_some((&s[..i], suffix))
 }
 
+// A bare measurement is more specific than two unrelated OR terms.
+// A split table may put the unit in the column header, so require the
+// number and unit in the same chunk, but do not require adjacency.
+pub fn measurement(terms: &[String]) -> bool {
+    terms.len() == 3
+        && terms.iter().any(|t| {
+            quantity(t).is_some_and(|(num, u)| {
+                !u.is_empty() && terms.iter().any(|s| s == num) && terms.iter().any(|s| s == u)
+            })
+        })
+}
+
 fn normalize(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
-    for ch in input.nfkc().flat_map(char::to_lowercase) {
+    let mut iter = input.nfkc().peekable();
+    while let Some(ch) = iter.next() {
+        // Preserve MΩ vs mΩ before folding the rest. These are nine
+        // orders of magnitude apart and both common in component data.
+        if ch == 'M' && matches!(iter.peek(), Some('Ω' | 'ω' | 'O' | 'o')) {
+            out.push('M');
+            continue;
+        }
         match ch {
-            'μ' | 'µ' => out.push('u'),
-            'ω' => out.push_str("ohm"),
+            'μ' | 'µ' | 'Μ' => out.push('u'),
+            'ω' | 'Ω' => out.push_str("ohm"),
             '−' | '–' | '‑' | '‐' => out.push('-'),
             '_' if out.ends_with('\\') => {
                 out.pop();
                 out.push('_');
             }
-            _ => out.push(ch),
+            _ => out.extend(ch.to_lowercase()),
         }
     }
+    if out.contains("Mohm") {
+        out = out.replace("Mohm", "megaohm");
+    }
+    out.make_ascii_lowercase();
     out
 }
 
@@ -112,14 +135,19 @@ pub fn tokenize(input: &str, query: bool, mut emit: impl FnMut(&str)) {
         }
         let mut end = start + ch.len_utf8();
         let mut last = ch;
+        let mut alpha = ch.is_alphabetic();
+        let mut digit = ch.is_ascii_digit();
         while let Some(&(i, c)) = iter.peek() {
             let next = || s[i + c.len_utf8()..].chars().next();
             if core(c)
                 || (c == '.' && last.is_ascii_digit() && next().is_some_and(|n| n.is_ascii_digit()))
+                || (c == '.' && alpha && digit && next().is_some_and(|n| n.is_ascii_alphanumeric()))
                 || (matches!(c, '-' | '/') && next().is_some_and(core))
                 || (c == '+' && last == 'e' && next().is_some_and(|n| n.is_ascii_digit()))
             {
                 iter.next();
+                alpha |= c.is_alphabetic();
+                digit |= c.is_ascii_digit();
                 last = c;
                 end = i + c.len_utf8();
             } else {
@@ -158,9 +186,21 @@ pub fn tokenize(input: &str, query: bool, mut emit: impl FnMut(&str)) {
         emit(term);
         // Secondary keys make the components searchable without weakening an
         // exact query for a particular slash pin or hyphenated part number.
+        if !query
+            && let Some((base, _)) = term.rsplit_once('.')
+            && base.chars().any(char::is_alphabetic)
+        {
+            emit(base);
+        }
         if !query && term.contains(['-', '/']) {
             for part in term.split(['-', '/']).filter(|p| !p.is_empty()) {
-                emit(part)
+                emit(part);
+                if let Some((number, u)) = quantity(part)
+                    && !u.is_empty()
+                {
+                    emit(number);
+                    emit(u);
+                }
             }
         }
     }

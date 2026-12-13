@@ -145,6 +145,7 @@ impl Retriever for Bm25 {
         if opts.limit == 0 || keys.is_empty() {
             return Ok(vec![]);
         }
+        let measurement = crate::token::measurement(&keys);
         let store = lib.snapshot()?;
         let mut chunks = 0f64;
         let mut length = 0f64;
@@ -195,12 +196,15 @@ impl Retriever for Bm25 {
                 let row = Row::decode(&block, id)?;
                 let norm = K1 * (1. - B + B * row.words as f64 / avg);
                 let mut score = 0.0;
+                let mut matched = 0;
                 for c in cursors.iter_mut().filter(|c| c.id == id) {
+                    matched += 1;
                     let tf = c.tf as f64;
                     score += c.weight * tf * (1. + K1) / (tf + norm);
                     c.advance(&store.file)?;
                 }
-                if opts.kind.is_some_and(|k| k != row.kind)
+                if (measurement && matched < 2)
+                    || opts.kind.is_some_and(|k| k != row.kind)
                     || opts.pages.as_ref().is_some_and(|p| !p.contains(&row.page))
                 {
                     continue;
