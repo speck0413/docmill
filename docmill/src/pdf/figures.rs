@@ -237,7 +237,7 @@ pub(super) fn extract(
     d: &mut Document,
     c: &mut Canvas,
     pdf: Option<&RenderPdf>,
-) -> Vec<(f32, Block)> {
+) -> Vec<(f32, Block, Rect)> {
     let mut out = vec![];
     let mut image = None;
     let mut regions = vec![];
@@ -313,14 +313,14 @@ pub(super) fn extract(
                     c.regions.push(p.bbox);
                 }
             }
-            out.push((order, Block::Caption(title)));
+            out.push((order, Block::Caption(title), cap.bbox));
         }
         for cell in &c.page.cells {
             if caption(cell) && inside(r, cell.bbox) && cap.is_none_or(|c| c.bbox != cell.bbox) {
-                out.push((order, Block::Caption(words(&cell.text))))
+                out.push((order, Block::Caption(words(&cell.text)), cell.bbox))
             }
         }
-        out.push((order, d.image(Some(crop))));
+        out.push((order, d.image(Some(crop)), r));
         c.regions.push(r);
         c.pics.retain(|(p, _)| !inside(r, *p));
     }

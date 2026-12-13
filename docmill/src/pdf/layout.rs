@@ -10,7 +10,7 @@ struct Part {
     size: f32,
     bold: bool,
     mono: bool,
-    link: Option<String>,
+
     t: String,
 }
 impl Part {
@@ -25,7 +25,6 @@ impl Part {
             mono: f.contains("mono") || f.contains("courier") || f.contains("consolas"),
             bold: f.contains("bold") || f.contains("black") || f.contains("heavy"),
             t: c.text.clone(),
-            link: c.hyperlink.clone(),
         }
     }
     fn add(&mut self, b: &Self) {
@@ -34,9 +33,7 @@ impl Part {
         }
         self.bold &= b.bold;
         self.mono &= b.mono;
-        if self.link != b.link {
-            self.link = None
-        }
+
         self.t += &b.t;
         self.end = self.end.max(b.end);
         self.size = self.size.max(b.size)
@@ -104,7 +101,7 @@ fn flatten(r: &[Part]) -> Part {
     a.t = sanitize(&a.t);
     a
 }
-type Placed = (f32, Block);
+type Placed = (f32, Block, [f32; 4]);
 fn unique(coords: &mut Vec<f32>) {
     coords.sort_by(f32::total_cmp);
     coords.dedup_by(|a, b| (*a - *b).abs() < 2.)
@@ -384,6 +381,7 @@ fn grids(parts: &mut Vec<Part>, rules: &[[f32; 4]], out: &mut Vec<Placed>) {
                             .collect::<Vec<_>>()
                             .join("\n"),
                     ),
+                    [left, top, right, bottom],
                 ));
                 parts.retain(|p| !inside(p));
                 continue;
@@ -402,6 +400,7 @@ fn grids(parts: &mut Vec<Part>, rules: &[[f32; 4]], out: &mut Vec<Placed>) {
                             .map(|r| compact(r).iter().map(|p| sanitize(&p.t)).collect())
                             .collect(),
                     ),
+                    [left, top, right, bottom],
                 ));
                 parts.retain(|p| !inside(p));
                 continue;
@@ -432,7 +431,7 @@ fn grids(parts: &mut Vec<Part>, rules: &[[f32; 4]], out: &mut Vec<Placed>) {
                     .iter()
                     .any(|r| r.iter().filter(|v| !v.is_empty()).count() > 1)
             {
-                out.push((top, Block::Table(grid)));
+                out.push((top, Block::Table(grid), [left, top, right, bottom]));
                 parts.retain(|p| !inside(p))
             }
         }
@@ -510,7 +509,14 @@ fn marker(t: &str) -> Option<(&str, &str)> {
     }
     None
 }
-fn flow(rows: Vec<Vec<Part>>, base: f32, out: &mut Vec<Block>) {
+fn extent(rows: &[Vec<Part>]) -> [f32; 4] {
+    rows.iter()
+        .flatten()
+        .map(|p| [p.x, p.y - p.size / 2., p.end, p.y + p.size / 2.])
+        .reduce(figures::union)
+        .unwrap_or_default()
+}
+fn flow(rows: Vec<Vec<Part>>, base: f32, out: &mut Vec<Block>, bounds: &mut Vec<[f32; 4]>) {
     let mut i = 0;
     let mut prev: Option<Part> = None;
     while i < rows.len() {
@@ -533,6 +539,7 @@ fn flow(rows: Vec<Vec<Part>>, base: f32, out: &mut Vec<Block>) {
                         .collect::<Vec<_>>()
                         .join("\n"),
                 ));
+                bounds.push(extent(&rows[i..end]));
                 i = end;
                 prev = None;
                 continue;
@@ -559,6 +566,7 @@ fn flow(rows: Vec<Vec<Part>>, base: f32, out: &mut Vec<Block>) {
                         .map(|r| r.iter().map(|v| sanitize(&v.t)).collect())
                         .collect(),
                 ));
+                bounds.push(extent(&rows[i..end]));
                 i = end;
                 prev = None;
                 continue;
@@ -572,15 +580,8 @@ fn flow(rows: Vec<Vec<Part>>, base: f32, out: &mut Vec<Block>) {
                 && (p.size - q.size).abs() < 1.
                 && (p.x - q.x).abs() < base * 2.5
         });
-        let mut t = p.t.clone();
-        if let Some(link) = &p.link {
-            t = format!(
-                "[{t}]({})",
-                link.replace(' ', "%20")
-                    .replace(')', "%29")
-                    .replace('(', "%28")
-            )
-        }
+        let t = p.t.clone();
+        let old = out.len();
         let caption = ["Table ", "Figure ", "Fig. "].iter().any(|s| {
             p.t.strip_prefix(s)
                 .is_some_and(|s| s.starts_with(char::is_numeric))
@@ -616,6 +617,14 @@ fn flow(rows: Vec<Vec<Part>>, base: f32, out: &mut Vec<Block>) {
             join(s, &t)
         } else {
             out.push(Block::Text(t))
+        }
+        let rect = extent(std::slice::from_ref(row));
+        if old == out.len()
+            && let Some(last) = bounds.last_mut()
+        {
+            *last = figures::union(*last, rect)
+        } else {
+            bounds.push(rect)
         }
         prev = Some(p)
     }
@@ -661,7 +670,7 @@ pub(super) fn assemble(d: &mut Document, cs: Vec<Canvas>, pdf: Option<&RenderPdf
         }
         let mut placed = figures::extract(d, &mut c, pdf);
         let mut page = c.page;
-        placed.extend(c.pics.into_iter().map(|(r, b)| (r[1], b)));
+        placed.extend(c.pics.into_iter().map(|(r, b)| (r[1], b, r)));
         for cell in &page.cells {
             let y = cell.bbox[1] / page.height;
             if !(0.078..0.92).contains(&y)
@@ -693,7 +702,7 @@ pub(super) fn assemble(d: &mut Document, cs: Vec<Canvas>, pdf: Option<&RenderPdf
         grids(&mut parts, &c.rules, &mut placed);
         placed.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut rows = lines(parts).into_iter().map(|r| compact(&r)).peekable();
-        for (y, b) in placed {
+        for (y, b, rect) in placed {
             let mut band = vec![];
             while let Some(r) = rows.next_if(|r| r[0].y < y) {
                 band.push(r)
@@ -702,13 +711,16 @@ pub(super) fn assemble(d: &mut Document, cs: Vec<Canvas>, pdf: Option<&RenderPdf
                 order(band, page.width, page.height, &c.rules),
                 base,
                 &mut page.blocks,
+                &mut page.bounds,
             );
+            page.bounds.push(rect);
             page.blocks.push(b)
         }
         flow(
             order(rows.collect(), page.width, page.height, &c.rules),
             base,
             &mut page.blocks,
+            &mut page.bounds,
         );
         d.pages.push(page)
     }
@@ -751,7 +763,7 @@ mod grid_tests {
             size: 8.,
             bold: false,
             mono: false,
-            link: None,
+
             t: t.into(),
         }
     }

@@ -135,7 +135,7 @@ fn image_bytes(src: &str, path: Option<&Path>) -> Option<Vec<u8>> {
     }
 }
 fn grid(e: El) -> Result<Block> {
-    let mut rows: Vec<Vec<Option<Vec<Run>>>> = vec![];
+    let mut rows: Vec<Vec<Option<RichCell>>> = vec![];
     let mut heads = 0;
     let mut total = 0;
     for (i, tr) in e
@@ -179,8 +179,13 @@ fn grid(e: El) -> Result<Block> {
                 if row.len() < j + w {
                     row.resize(j + w, None)
                 }
-                row[j..j + w].fill(Some(text.clone()))
+                row[j..j + w].fill(Some(RichCell::default()))
             }
+            rows[i][j] = Some(RichCell {
+                runs: text,
+                height: h,
+                width: w,
+            });
             j += w;
         }
         if header && heads == i && j > 0 {

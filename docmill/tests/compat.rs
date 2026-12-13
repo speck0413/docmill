@@ -135,3 +135,51 @@ fn replay_docling_graph() {
         assert!(failures.is_empty(), "{failures:#?}")
     }
 }
+#[test]
+fn graph_is_the_export_source() {
+    use docmill::DoclingDocument;
+    let doc=docmill::parse("html",br#"<h1>Intro</h1><p>A <b>bold <a href="a_b">link</a></b></p><table><tr><th colspan=2>Group<tr><th>Left<th>Right<tr><td>A<td>B</table>"#).unwrap();
+    let mut graph =
+        DoclingDocument(serde_json::from_str(&doc.to_json(ImageMode::Placeholder)).unwrap());
+    assert_eq!(graph.markdown(ImageMode::Placeholder), doc.to_markdown());
+    assert_eq!(
+        graph.0["tables"][0]["data"]["table_cells"][0]["col_span"],
+        2
+    );
+    assert_eq!(graph.0["tables"][0]["data"]["grid"][0][1]["text"], "Group");
+    graph.0["texts"][0]["text"] = "New_title".into();
+    assert!(
+        graph
+            .markdown(ImageMode::Placeholder)
+            .starts_with("# New\\_title\n\nA **bold** [**link**](a_b)")
+    );
+    assert!(graph.text().starts_with("New_title\n\nA bold link"));
+}
+#[test]
+fn office_graphs() {
+    let root = reference();
+    if !root.exists() {
+        return;
+    }
+    fn check(dir: &Path, raw: &Path) {
+        for item in fs::read_dir(dir).unwrap() {
+            let path = item.unwrap().path();
+            let target = raw.join(path.file_name().unwrap());
+            if path.is_dir() {
+                check(&path, &target)
+            } else if matches!(
+                path.extension().and_then(|s| s.to_str()),
+                Some("pptx" | "docx" | "xlsx")
+            ) {
+                let expected: serde_json::Value =
+                    serde_json::from_slice(&fs::read(target.with_extension("json")).unwrap())
+                        .unwrap();
+                let d = convert(&path).unwrap();
+                let actual: serde_json::Value =
+                    serde_json::from_str(&d.to_json(ImageMode::Embedded)).unwrap();
+                assert!(actual == expected, "model differs in {}", path.display());
+            }
+        }
+    }
+    check(&root.join("corpus/docs"), &root.join("docling-raw"))
+}

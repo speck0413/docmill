@@ -11,16 +11,7 @@ fn text(page: &Page, reg: &Cluster) -> String {
             .collect(),
     ) {
         let p = flatten(&row);
-        let mut t = p.t.clone();
-        if let Some(url) = p.link {
-            t = format!(
-                "[{t}]({})",
-                url.replace(' ', "%20")
-                    .replace(')', "%29")
-                    .replace('(', "%28")
-            )
-        }
-        join(&mut s, &t);
+        join(&mut s, &p.t);
     }
     s
 }
@@ -196,15 +187,15 @@ fn table(c: &Canvas, r: &Cluster, base: f32) -> Vec<Block> {
         return vec![Block::Table(grid)];
     }
     let mut rows = rows.into_iter().peekable();
-    for (y, b) in placed {
+    for (y, b, _) in placed {
         let mut band = vec![];
         while let Some(row) = rows.next_if(|r| r[0].y < y) {
             band.push(row)
         }
-        flow(band, base, &mut groups);
+        flow(band, base, &mut groups, &mut vec![]);
         groups.push(b);
     }
-    flow(rows.collect(), base, &mut groups);
+    flow(rows.collect(), base, &mut groups, &mut vec![]);
     groups
 }
 
@@ -232,17 +223,7 @@ pub(super) fn assemble(d: &mut Document, c: &mut Canvas, pdf: &RenderPdf, base: 
         return false;
     }
     let page = &c.page;
-    // Very small pictures often cover text or running logos. Keep the
-    // native cells in the text pass when a picture is too small to export.
-    let mut visible = c
-        .detected
-        .iter()
-        .filter(|r| {
-            post::LABELS[r.label] != Picture
-                || (r.rect[3] - r.rect[1] >= 49.5 && r.rect[2] - r.rect[0] >= 49.5)
-        })
-        .cloned()
-        .collect::<Vec<_>>();
+    let mut visible = c.detected.clone();
     // On sparse charts, expand to the native stroke and axis-label bounds.
     // Do this before assignment to avoid emitting the axis title as a heading.
     if page.cells.len() < 10 && !visible.iter().any(|r| post::LABELS[r.label] == Caption) {

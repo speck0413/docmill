@@ -102,10 +102,17 @@ impl DoclingDocument {
         for i in 0..rows {
             for j in 0..cols {
                 let mut reference = None;
+                let (mut height, mut width) = (1, 1);
                 let value = match block {
                     Block::Table(g) => g[i].get(j).cloned().unwrap_or_default(),
                     Block::RichTable(g, _) => {
-                        let runs = g[i].get(j).map_or(&[][..], Vec::as_slice);
+                        let Some(cell) = g[i].get(j) else { continue };
+                        if cell.width == 0 {
+                            continue;
+                        }
+                        height = cell.height;
+                        width = cell.width;
+                        let runs = &cell.runs;
                         if runs
                             .iter()
                             .any(|r| r.bold || r.link.is_some() || r.italic || r.code || r.strike)
@@ -116,7 +123,7 @@ impl DoclingDocument {
                     }
                     _ => unreachable!(),
                 };
-                let mut cell = json!({"row_span":1,"col_span":1,"start_row_offset_idx":i,"end_row_offset_idx":i+1,"start_col_offset_idx":j,"end_col_offset_idx":j+1,"text":value,"column_header":i<heads,"row_header":false,"row_section":false,"fillable":false});
+                let mut cell = json!({"row_span":height,"col_span":width,"start_row_offset_idx":i,"end_row_offset_idx":i+height,"start_col_offset_idx":j,"end_col_offset_idx":j+width,"text":value,"column_header":i<heads,"row_header":false,"row_section":false,"fillable":false});
                 if let Some(r) = reference {
                     cell["ref"] = json!({"$ref":r})
                 }
@@ -225,19 +232,6 @@ impl DoclingDocument {
                 }
                 _ => json!({"prov":[]}),
             };
-            if doc.kind == "pdf"
-                && let Some(t) = item["text"]
-                    .as_str()
-                    .and_then(|t| t.strip_prefix('['))
-                    .and_then(|t| t.strip_suffix(')'))
-                && let Some((label, url)) = t.split_once("](")
-                && !url.contains("](")
-            {
-                let (label, url) = (json!(label), json!(url));
-                item["text"] = label.clone();
-                item["orig"] = label;
-                item["hyperlink"] = url;
-            }
             if let Some(n) = page.number {
                 let len = item["text"].as_str().unwrap_or("").chars().count();
                 let [l, t, r, bot] =
@@ -245,6 +239,26 @@ impl DoclingDocument {
                         .get(idx)
                         .copied()
                         .unwrap_or([0., 0., page.width, page.height]);
+                // PDF links belong to the source annotations, never to bracket syntax in the text.
+                if doc.kind == "pdf" && len > 0 {
+                    let mut urls = page.cells.iter().filter_map(|c| {
+                        let url = c.hyperlink.as_deref()?;
+                        let [x, y, a, b] = c.bbox;
+                        ((l..=r).contains(&((x + a) * 0.5))
+                            && (t..=bot).contains(&((y + b) * 0.5))
+                            && !c.text.trim().is_empty())
+                        .then_some((url, c.text.trim().chars().count()))
+                    });
+                    if let Some((url, k)) = urls.next() {
+                        let covered = k + urls
+                            .filter(|(u, _)| *u == url)
+                            .map(|(_, k)| k)
+                            .sum::<usize>();
+                        if covered * 5 >= len * 4 {
+                            item["hyperlink"] = json!(url)
+                        }
+                    }
+                }
                 item["prov"] = json!([{"page_no":n,"bbox":{"l":l,"t":t,"r":r,"b":bot,"coord_origin":"TOPLEFT"},"charspan":[0,len]}]);
             }
             if !matches!(b, Block::List { .. } | Block::RichList(..)) {

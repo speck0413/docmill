@@ -59,12 +59,19 @@ pub struct Run {
     pub code: bool,
     pub link: Option<String>,
 }
+/// A source table cell. Covered positions use a zero span and are omitted from table_cells.
+#[derive(Debug, Clone, Default)]
+pub struct RichCell {
+    pub runs: Vec<Run>,
+    pub height: usize,
+    pub width: usize,
+}
 #[derive(Debug)]
 pub enum Block {
     Inline(Vec<Run>),
     RichList(usize, String, Vec<Run>),
     Furniture(bool, String),
-    RichTable(Vec<Vec<Vec<Run>>>, usize),
+    RichTable(Vec<Vec<RichCell>>, usize),
     Heading(usize, String),
     Text(String),
     Caption(String),
