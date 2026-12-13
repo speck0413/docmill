@@ -437,6 +437,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "docmill-battery"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "docmill",
+ "lopdf",
+ "serde",
+ "serde_json",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "docmill-cli"
 version = "0.2.0"
 dependencies = [

@@ -1,0 +1,170 @@
+//! Extract only emitted output. In particular do not give credit for raw PDF
+//! cells which are absent from both the picture and the reading stream.
+use super::truth::Rect;
+use docmill::{Block, Document, ImageMode};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Page {
+    pub blocks: Vec<String>,
+    pub grids: Vec<(Rect, Vec<Vec<String>>)>,
+    pub pictures: Vec<Picture>,
+    pub text_warning: bool,
+    pub replacement: usize,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Picture {
+    pub rect: Rect,
+    pub pixels: [u32; 2],
+    pub rows: Vec<Vec<String>>,
+    pub links: Vec<Vec<String>>,
+    pub spans: Vec<(String, f32, f32)>,
+}
+
+impl Picture {
+    fn read_meta(&mut self, graph: &Value, pic: &Value) {
+        let labels = pic["children"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|r| graph.pointer(r["$ref"].as_str()?.strip_prefix('#')?))
+            .filter(|t| t["label"] == "text")
+            .map(|t| t["text"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>();
+        let mut pos = 0;
+        for len in pic["meta"]["docmill__label_rows"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let end = pos + len.as_u64().unwrap() as usize;
+            self.rows.push(labels[pos..end].to_vec());
+            pos = end;
+        }
+        assert_eq!(pos, labels.len());
+        for link in pic["meta"]["docmill__associations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let mut a = vec![link["kind"].as_str().unwrap().to_owned()];
+            for i in link["labels"].as_array().unwrap() {
+                a.push(labels[i.as_u64().unwrap() as usize].clone());
+            }
+            if let Some([x1, x2]) = link
+                .get("span")
+                .and_then(|v| serde_json::from_value::<[f32; 2]>(v.clone()).ok())
+            {
+                self.spans.push((a[1].clone(), x1, x2));
+            }
+            self.links.push(a);
+        }
+    }
+}
+
+pub fn pages(doc: &Document, selected: &BTreeSet<usize>) -> BTreeMap<usize, Page> {
+    let graph = doc.model(ImageMode::Placeholder).0;
+    let mut pics = graph["pictures"].as_array().unwrap().iter();
+    let mut result = BTreeMap::new();
+    for (index, page) in doc.pages.iter().enumerate() {
+        let n = page.number.unwrap_or(index + 1);
+        let mut out = Page::default();
+        let need = selected.contains(&n);
+        for (i, block) in page.blocks.iter().enumerate() {
+            let rect = page
+                .bounds
+                .get(i)
+                .copied()
+                .unwrap_or([0., 0., page.width, page.height]);
+            let mut grid = Vec::new();
+            let text = match block {
+                Block::Picture(_) | Block::MissingPicture => {
+                    let pic = pics.next().unwrap();
+                    if !need {
+                        continue;
+                    }
+                    let mut p = Picture {
+                        rect,
+                        ..Picture::default()
+                    };
+                    if let Block::Picture(asset) = block {
+                        let a = &doc.assets[*asset];
+                        p.pixels = [a.width, a.height];
+                    }
+                    p.read_meta(&graph, pic);
+                    let s = p
+                        .rows
+                        .iter()
+                        .flatten()
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    out.pictures.push(p);
+                    s
+                }
+                _ if !need => continue,
+                Block::Furniture(..) => continue,
+                Block::Table(g) => {
+                    grid.clone_from(g);
+                    String::new()
+                }
+                Block::RichTable(g, h) => {
+                    let cols = g.iter().map(Vec::len).max().unwrap_or_default();
+                    grid = vec![vec![String::new(); cols]; g.len()];
+                    for (r, row) in g.iter().enumerate() {
+                        for (c, cell) in row.iter().enumerate() {
+                            let s: String = cell.runs.iter().map(|r| r.text.as_str()).collect();
+                            for rr in grid.iter_mut().skip(r).take(cell.height) {
+                                for v in rr.iter_mut().skip(c).take(cell.width) {
+                                    v.clone_from(&s)
+                                }
+                            }
+                        }
+                    }
+                    if *h > 1 && *h <= g.len() {
+                        for i in 1..*h {
+                            for j in 0..cols {
+                                let s = grid[i][j].clone();
+                                if !s.is_empty() && grid[0][j] != s {
+                                    grid[0][j].push_str(&format!(" - {s}"))
+                                }
+                            }
+                        }
+                        grid.drain(1..*h);
+                    }
+                    String::new()
+                }
+                Block::List { marker, text, .. } => format!("{marker} {text}"),
+                Block::Text(s)
+                | Block::Heading(_, s)
+                | Block::Caption(s)
+                | Block::Footnote(s)
+                | Block::Code(_, s) => s.clone(),
+                Block::Inline(r) | Block::RichHeading(_, r) | Block::RichList(_, _, r) => {
+                    r.iter().map(|v| v.text.as_str()).collect()
+                }
+            };
+            if grid.is_empty() {
+                out.blocks.push(text)
+            } else {
+                out.blocks.extend(grid.iter().map(|r| r.join(" ")));
+                out.grids.push((rect, grid));
+            }
+        }
+        if need {
+            out.replacement = out
+                .blocks
+                .iter()
+                .map(|s| s.matches(char::REPLACEMENT_CHARACTER).count())
+                .sum();
+            out.text_warning = page.no_text
+                && graph["pages"][n.to_string()]["meta"]["docmill__no_text_layer"] == true;
+            result.insert(n, out);
+        }
+    }
+    assert!(pics.next().is_none());
+    result
+}

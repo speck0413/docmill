@@ -1,0 +1,345 @@
+use super::*;
+fn arrow(p: &mut Plate, l: f32, y: f32, u: f32, both: bool) {
+    p.line(l, y, u, y);
+    for d in [-3., 3.] {
+        p.line(u - 6., y + d, u, y);
+        if both {
+            p.line(l + 6., y + d, l, y);
+        }
+    }
+}
+fn caption(p: &mut Plate, kind: &str, y: f32, enabled: bool) {
+    if enabled {
+        p.text(
+            "B",
+            11.,
+            206.,
+            y,
+            &format!("Figure {}. {kind}", p.case.page),
+        );
+    }
+}
+pub(super) fn pins(p: &mut Plate, r: &mut Rng, qfn: bool) {
+    let mut f = Figure {
+        rect: [145., 198., 465., 525.],
+        ..Figure::default()
+    };
+    let n = 4 + r.int(4);
+    let sides = if qfn { 4 } else { 2 };
+    let turn = r.int(2);
+    let mut names = strings(&[
+        "GND", "IN", "VSS", "SCL", "IRQ", "OUT", "D0", "CLK", "VDD", "SDA", "RESET", "TX", "RX",
+        "BOOT",
+    ]);
+    for i in names.len()..n * sides {
+        names.push(format!("IO{i}"))
+    }
+    for i in 0..names.len() {
+        let j = r.int(names.len());
+        names.swap(i, j)
+    }
+    let gap = r.range(6., 25.);
+    let offset = r.range(-2., 2.);
+    let size = p.size;
+    p.rect(195., 251., 217., 221.);
+    p.raw("237 293 m 246 293 246 305 237 305 c 228 305 228 293 237 293 c S");
+    for s in 0..sides {
+        for i in 0..n {
+            let id = (s * n + i + 1).to_string();
+            let name = &names[s * n + i];
+            let k = if qfn { s } else { s * 2 };
+            let center = (i as f32 + 0.5) / n as f32;
+            if k.is_multiple_of(2) {
+                let y = 251. + 221. * if k == 0 { center } else { 1. - center };
+                let x = if k == 0 { 195. } else { 412. };
+                let spot = if k == 0 { x + 5. } else { x - size * 1.5 };
+                let nx = if k == 0 {
+                    x - gap - size * 0.6 * name.len() as f32
+                } else {
+                    x + gap
+                };
+                p.rect(if k == 0 { x - 5. } else { x }, y - 4., 5., 8.);
+                p.label(spot, y + 3., &id);
+                p.label(nx, y + 3. + offset, name);
+            } else {
+                let x = 195. + 217. * if k == 1 { center } else { 1. - center };
+                let y = if k == 1 { 472. } else { 251. };
+                p.rect(x - 4., if k == 1 { y } else { y - 5. }, 8., 5.);
+                let ny = if k == 1 {
+                    y + gap + size * 0.6 * name.len() as f32
+                } else {
+                    y - gap
+                };
+                p.label(
+                    x - size * 0.27 * id.len() as f32,
+                    if k == 1 { y - 4. } else { y + size + 3. },
+                    &id,
+                );
+                p.print(p.font, size, x + size * 0.32 + offset, ny, name, true);
+            }
+            f.labels.extend([id.clone(), name.clone()]);
+            f.links.push(vec!["pin".into(), id, name.clone()]);
+        }
+    }
+    if !qfn {
+        f.rect = [145., 251., 465., 472.]
+    }
+    p.figure(f);
+    caption(p, "Top view", 561., turn == 0);
+}
+
+pub(super) fn blocks(p: &mut Plate, r: &mut Rng) {
+    let mut f = Figure {
+        rect: [72., 201., 544., 448.],
+        ..Figure::default()
+    };
+    let mut block = strings(&["Mux", "Buffer", "Latch", "Counter", "Divider", "Filter"]);
+    let mut names = strings(&["READY", "TICK", "SYNC", "GATE"]);
+    for i in 0..6 {
+        block.swap(i, r.int(6))
+    }
+    for i in 0..4 {
+        names.swap(i, r.int(4))
+    }
+    let width = r.range(76., 108.);
+    for row in 0..2 {
+        let y = 200. + row as f32 * 175.;
+        for j in 0..3 {
+            let x = 72. + j as f32 * (472. - width) / 2.;
+            let i = 3 * row + j;
+            p.rect(x, y, width, 74.);
+            p.label(x + 12., y + 39., &block[i]);
+            if j == 2 {
+                continue;
+            }
+            let l = x + width;
+            let u = x + (472. - width) / 2.;
+            let a = &names[row * 2 + j];
+            let ay = y + r.range(28., 47.);
+            if row == 0 {
+                arrow(p, l, ay, u, false);
+            } else {
+                p.line(l, ay, u, ay);
+                p.line(l + 6., ay - 3., l, ay);
+                p.line(l + 6., ay + 3., l, ay);
+            }
+            let target = if row == 0 { i + 1 } else { i };
+            p.label(
+                (l + u) * 0.5 - a.len() as f32 * p.size * 0.27,
+                ay - r.range(3., 12.),
+                a,
+            );
+            f.links
+                .push(vec!["signal".into(), a.clone(), block[target].clone()]);
+        }
+    }
+    f.labels = block;
+    f.labels.extend(names);
+    p.figure(f);
+    caption(p, "Signal flow", 481., r.int(2) == 0);
+}
+
+pub(super) fn timing(p: &mut Plate, r: &mut Rng) {
+    let mut f = Figure {
+        rect: [45., 190., 560., 433.],
+        ..Figure::default()
+    };
+    let mut names = strings(&["CLK", "DATA", "EN"]);
+    names.swap(0, r.int(3));
+    let edges: Vec<_> = (0..4)
+        .map(|i| 134. + i as f32 * 109. + r.range(-10., 10.))
+        .collect();
+    for i in 0..3 {
+        let y = 227. + i as f32 * 97.;
+        p.label(48., y - 9., &names[i]);
+        p.raw(&format!(
+            "96 {y} m {} {y} l {} {} l {} {} l {} {y} l 560 {y} l S",
+            edges[i],
+            edges[i],
+            y - 31.,
+            edges[i + 1],
+            y - 31.,
+            edges[i + 1]
+        ));
+    }
+    for j in 0..2 {
+        let y = 260. + j as f32 * 97.;
+        let (l, u) = (edges[j], edges[j + 1]);
+        p.raw("[3 2] 0 d");
+        p.line(l, y - 32., l, y + 10.);
+        p.line(u, y - 10., u, y + 34.);
+        p.raw("[] 0 d");
+        arrow(p, l, y, u, true);
+        let t = format!("t{}", r.int(8) + j * 10 + 1);
+        p.label((l + u) * 0.5 - 7., y - 6., &t);
+        f.labels.push(t.clone());
+        f.spans.push((t.clone(), l, u));
+        f.links.push(vec![
+            "timing".into(),
+            t,
+            names[j].clone(),
+            names[j + 1].clone(),
+        ]);
+    }
+    f.labels.extend(names);
+    p.figure(f);
+    caption(p, "Serial interface", 459., r.int(2) == 0);
+}
+
+pub(super) fn plot(p: &mut Plate, r: &mut Rng) {
+    let mut f = Figure {
+        rect: [80., 159., 549., 534.],
+        ..Figure::default()
+    };
+    let mut series = strings(&["Cold", "Warm"]);
+    series.swap(0, r.int(2));
+    p.line(126., 158., 126., 490.);
+    p.line(126., 490., 516., 490.);
+    for i in 0..6 {
+        let x = 126. + i as f32 * 78.;
+        let y = 490. - i as f32 * 62.;
+        p.line(x, 490., x, 495.);
+        p.line(120., y, 126., y);
+        p.label(x - 3., 508., &i.to_string());
+        p.label(97., y + 4., &(i * 20).to_string());
+    }
+    let (x, y) = if r.int(2) == 0 {
+        (["Time", "(ms)"], ["Power", "(W)"])
+    } else {
+        (["Bias", "(V)"], ["Gain", "(dB)"])
+    };
+    p.label(269., 531., x[0]);
+    p.label(308., 531., x[1]);
+    p.print(p.font, p.size, 79., 358., y[0], true);
+    p.print(p.font, p.size, 79., 315., y[1], true);
+    for axis in [x, y] {
+        f.links.push(strings(&["axis", axis[0], axis[1]]));
+        f.labels.extend(strings(&axis));
+    }
+    let bend = r.range(210., 280.);
+    for (i, name) in series.into_iter().enumerate() {
+        let y = 183. + i as f32 * 25.;
+        let tag = format!("K{}", r.int(9) + 10 * i);
+        let y2 = 246. + (1 - i) as f32 * 100. + r.range(-10., 10.);
+        let style = if i == 0 {
+            "0.8 0.15 0.1 RG 1.4 w"
+        } else {
+            "0.1 0.25 0.7 RG 1.4 w [4 2] 0 d"
+        };
+        p.raw(&format!(
+            "q {style} 155 {y} m 194 {y} l S 126 {} m {bend} {} 350 {y2} 510 {y2} c S Q",
+            y2 + 110.,
+            y2 + 80.
+        ));
+        p.label(205., y + 3., &name);
+        p.label(518., y2 + 3., &tag);
+        f.links
+            .push(vec!["series".into(), name.clone(), tag.clone()]);
+        f.labels.extend([name, tag]);
+    }
+    p.figure(f);
+    caption(p, "Measured response", 562., r.int(2) == 0);
+}
+
+pub(super) fn schematic(p: &mut Plate, r: &mut Rng) {
+    let mut f = Figure {
+        rect: [70., 201., 541., 444.],
+        ..Figure::default()
+    };
+    p.line(68., 201., 545., 201.);
+    p.line(68., 443., 545., 443.);
+    for i in 0..4 {
+        let x = 93. + i as f32 * 123.;
+        let unit = if i % 2 == 0 { "kΩ" } else { "µF" };
+        let designator = format!(
+            "{}{}",
+            if i % 2 == 0 { "R" } else { "C" },
+            i * 10 + r.int(9) + 1
+        );
+        let value = format!("{}.{} {unit}", r.int(9) + 1, r.int(10));
+        p.line(x, 201., x, 298.);
+        if i % 2 == 0 {
+            p.raw(&format!(
+                "{x} 298 m {} 305 l {} 315 l {} 325 l {} 335 l {x} 345 l S",
+                x - 5.,
+                x + 5.,
+                x - 5.,
+                x + 5.
+            ));
+        } else {
+            p.line(x, 298., x, 318.);
+            p.line(x - 11., 318., x + 11., 318.);
+            p.line(x - 11., 324., x + 11., 324.);
+            p.line(x, 324., x, 345.);
+        }
+        p.line(x, 345., x, 443.);
+        p.label(x + 17., 313., &designator);
+        p.label(x + 17. + r.range(-3., 3.), 313. + r.range(12., 22.), &value);
+        f.links
+            .push(vec!["component".into(), designator.clone(), value.clone()]);
+        f.labels.extend([designator, value]);
+    }
+    p.figure(f);
+    caption(p, "Bias network", 478., r.int(2) == 0);
+}
+
+pub(super) fn montage(p: &mut Plate, r: &mut Rng) {
+    let n = 3 + r.int(2);
+    for i in 0..n {
+        for j in 0..2 {
+            let l = 78. + j as f32 * 244.;
+            let t = 100. + i as f32 * 154.;
+            p.rect(l, t, 188., 109.);
+            for k in 0..5 {
+                let x = l + 31. * (k + 1) as f32;
+                p.line(x, t, x, t + 109.);
+            }
+            p.raw(&format!(
+                "{} {} m {} {} {} {} {} {} c S",
+                l,
+                t + 87.,
+                l + 48.,
+                t + 96.,
+                l + 83.,
+                t + 10.,
+                l + 188.,
+                t + 14.
+            ));
+            let label = format!("Trace {}", i * 2 + j + 1);
+            p.label(l + 60., t + 124., &label);
+            p.figure(Figure {
+                rect: [l, t, l + 188., t + 124.],
+                panel: true,
+                labels: vec![label],
+                ..Figure::default()
+            });
+        }
+    }
+}
+pub(super) fn composite(p: &mut Plate, r: &mut Rng) {
+    p.text("B", 17., 50., 119., "Outline and marking");
+    p.raw("q 39 0 0 30 489 83 cm /Tile Do Q");
+    for (x, y) in [(90, 184), (210, 184), (90, 264), (210, 264)] {
+        p.raw(&format!("q 120 0 0 80 {x} {y} cm /Tile Do Q"));
+    }
+    for i in 0..8 {
+        let x = 377. + i as f32 * 17.;
+        p.rect(x, 365., 8., 56.);
+        p.rect(x, 546., 8., 56.);
+    }
+    p.rect(358., 420., 169., 126.);
+    p.line(358., 565., 358., 651.);
+    p.line(527., 565., 527., 651.);
+    arrow(p, 358., 640., 527., true);
+    let dim = format!("{}.{} mm", r.int(4) + 1, r.int(10));
+    p.label(421., 634., &dim);
+    p.figure(Figure {
+        rect: [90., 184., 330., 344.],
+        ..Figure::default()
+    });
+    p.figure(Figure {
+        rect: [358., 365., 527., 651.],
+        labels: vec![dim],
+        ..Figure::default()
+    });
+}

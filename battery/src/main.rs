@@ -1,0 +1,300 @@
+//! Offline end-to-end benchmark. See battery/README.md.
+mod generate;
+mod observe;
+mod score;
+mod truth;
+use anyhow::{Context, Result, bail, ensure};
+use docmill::{Options, convert_bytes};
+use generate::{BOOKS, TRAIN};
+use observe::{Page, pages};
+use score::{Score, score};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    env, fs,
+    path::{Path, PathBuf},
+};
+use truth::Case;
+
+#[derive(Default)]
+struct Args {
+    only: Option<String>,
+    file: Option<String>,
+    save: Option<PathBuf>,
+    replay: Option<PathBuf>,
+    generate: Option<PathBuf>,
+    json: Option<PathBuf>,
+    verbose: bool,
+}
+impl Args {
+    fn read() -> Result<Self> {
+        let mut a = Self::default();
+        let mut args = env::args().skip(1);
+        while let Some(opt) = args.next() {
+            let mut value = || {
+                args.next()
+                    .with_context(|| format!("expected argument to {opt}"))
+            };
+            match opt.as_str() {
+                "--only" => {
+                    let split = value()?;
+                    ensure!(
+                        matches!(split.as_str(), "train" | "validation" | "real"),
+                        "invalid split"
+                    );
+                    a.only = Some(split)
+                }
+                "--file" => a.file = Some(value()?),
+                "--save" => a.save = Some(value()?.into()),
+                "--replay" => a.replay = Some(value()?.into()),
+                "--generate" => a.generate = Some(value()?.into()),
+                "--json" => a.json = Some(value()?.into()),
+                "--verbose" => a.verbose = true,
+                _ => bail!(
+                    "usage: docmill-battery [--only train|validation|real] [--file basename] [--verbose] [--generate dir] [--save dir | --replay dir] [--json file]"
+                ),
+            }
+        }
+        ensure!(
+            a.save.is_none() || a.replay.is_none(),
+            "save and replay are exclusive"
+        );
+        Ok(a)
+    }
+    fn enabled(&self, split: &str, file: &str) -> bool {
+        self.only.as_ref().is_none_or(|v| v == split)
+            && self.file.as_ref().is_none_or(|v| v == file)
+    }
+}
+
+fn sibling(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(name)
+}
+fn truth_file() -> Option<PathBuf> {
+    if let Some(dir) = env::var_os("DOCMILL_TRUTH") {
+        return Some(PathBuf::from(dir).join("cases.jsonl"));
+    }
+    [
+        PathBuf::from("/home/speck/.bt/docmill-battery-truth"),
+        sibling("docmill-battery-truth"),
+    ]
+    .into_iter()
+    .map(|p| p.join("cases.jsonl"))
+    .find(|p| p.is_file())
+}
+fn real() -> Result<BTreeMap<String, Vec<Case>>> {
+    let mut grouped: BTreeMap<String, Vec<Case>> = BTreeMap::new();
+    let Some(file) = truth_file() else {
+        eprintln!("SKIP external real-page truth (DOCMILL_TRUTH not present)");
+        return Ok(grouped);
+    };
+    let mut seen = BTreeSet::new();
+    for (i, s) in fs::read_to_string(&file)?.lines().enumerate() {
+        if s.trim().is_empty() {
+            continue;
+        }
+        let c: Case = serde_json::from_str(s)
+            .with_context(|| format!("{} line {}", file.display(), i + 1))?;
+        c.validate();
+        ensure!(
+            Path::new(&c.file).file_name().and_then(|v| v.to_str()) == Some(c.file.as_str()),
+            "invalid input basename"
+        );
+        ensure!(
+            seen.insert((c.file.clone(), c.page)),
+            "duplicate case in line {}",
+            i + 1
+        );
+        grouped.entry(c.file.clone()).or_default().push(c);
+    }
+    Ok(grouped)
+}
+fn find(root: &Path, file: &str, depth: usize) -> Option<PathBuf> {
+    if root.join(file).is_file() {
+        return Some(root.join(file));
+    }
+    if depth == 0 {
+        return None;
+    }
+    for entry in fs::read_dir(root).ok()?.flatten() {
+        if entry.file_type().is_ok_and(|t| t.is_dir())
+            && let Some(p) = find(&entry.path(), file, depth - 1)
+        {
+            return Some(p);
+        }
+    }
+    None
+}
+fn source(name: &str) -> Option<PathBuf> {
+    [
+        env::var_os("DOCMILL_CORPUS").map_or_else(|| sibling("REFERENCE/corpus"), PathBuf::from),
+        env::var_os("DOCMILL_TRAIN_PDFS").map_or_else(
+            || PathBuf::from("/home/speck/.bt/docmill-train-pdfs"),
+            PathBuf::from,
+        ),
+        env::var_os("DOCMILL_FINDINGS")
+            .map_or_else(
+                || PathBuf::from("/home/speck/.bt/docrag-findings-for-docmill"),
+                PathBuf::from,
+            )
+            .join("fixtures"),
+    ]
+    .iter()
+    .find_map(|root| find(root, name, 7))
+}
+type Observations = BTreeMap<usize, Page>;
+type Scores = BTreeMap<String, BTreeMap<String, Score>>;
+
+fn run(
+    a: &Args,
+    split: &str,
+    input: Option<Vec<u8>>,
+    cases: &[Case],
+    scores: &mut Scores,
+) -> Result<()> {
+    let file = &cases[0].file;
+    let snapshot = format!("{file}.observations.json");
+    let wanted = cases.iter().map(|c| c.page).collect::<BTreeSet<_>>();
+    let observations: Observations = if let Some(dir) = &a.replay {
+        serde_json::from_slice(&fs::read(dir.join(&snapshot)).with_context(|| snapshot.clone())?)?
+    } else {
+        let data = if let Some(bytes) = input {
+            bytes
+        } else if let Some(path) = source(file) {
+            fs::read(path)?
+        } else {
+            eprintln!("SKIP missing source {file}");
+            return Ok(());
+        };
+        match convert_bytes(&data, file, &Options::default()) {
+            Ok(doc) => pages(&doc, &wanted),
+            Err(err) => {
+                eprintln!("FAIL {file} {err}");
+                BTreeMap::new()
+            }
+        }
+    };
+    if let Some(dir) = &a.save {
+        fs::create_dir_all(dir)?;
+        fs::write(dir.join(snapshot), serde_json::to_vec(&observations)?)?;
+    }
+    let board = scores.entry(split.to_string()).or_default();
+    for case in cases {
+        let (score, miss) = score(case, observations.get(&case.page));
+        if a.verbose && !miss.is_empty() {
+            eprintln!(
+                "{file} {} {}: {}",
+                case.page,
+                case.category,
+                miss.join(" | ")
+            );
+        }
+        for cat in [case.category.as_str(), "TOTAL"] {
+            board.entry(cat.to_owned()).or_default().merge(&score);
+        }
+    }
+    Ok(())
+}
+fn print_scores(scores: &Scores) {
+    for (split, board) in scores {
+        println!(
+            "\n{split}\ncategory\tpages\tcells\twrong\tshape\tcrops\tlabels\tgarbled\tlinks\tfalse_links\torder\ttext\tinvented\tFFFD\tfailed\tpoints"
+        );
+        for (cat, s) in board
+            .iter()
+            .filter(|(k, _)| *k != "TOTAL")
+            .chain(board.get_key_value("TOTAL"))
+        {
+            println!(
+                "{cat}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}/{}",
+                s.pages,
+                s.cells,
+                s.wrong,
+                s.shape,
+                s.crops,
+                s.labels,
+                s.garbled,
+                s.associations,
+                s.false_links,
+                s.order,
+                s.text,
+                s.invented,
+                s.replacement,
+                s.failed,
+                s.points(),
+                s.total()
+            );
+        }
+    }
+}
+fn main() -> Result<()> {
+    let a = Args::read()?;
+    let mut scores = Scores::new();
+    println!(
+        "docmill-battery {} ({})",
+        env!("CARGO_PKG_VERSION"),
+        if cfg!(feature = "full") {
+            "full"
+        } else {
+            "default"
+        }
+    );
+    for i in 0..BOOKS {
+        let split = if i < TRAIN { "train" } else { "validation" };
+        let file = format!("seed-{i:03}.pdf");
+        if !a.enabled(split, &file) {
+            continue;
+        }
+        let (bytes, cases) = generate::book(i);
+        if let Some(dir) = &a.generate {
+            fs::create_dir_all(dir)?;
+            fs::write(dir.join(&file), &bytes)?;
+            fs::write(
+                dir.join(format!("{file}.truth.json")),
+                serde_json::to_vec_pretty(&cases)?,
+            )?;
+        }
+        run(&a, split, Some(bytes), &cases, &mut scores)?;
+    }
+    if a.only.as_deref().is_none_or(|s| s == "real") {
+        for (file, cases) in real()? {
+            if a.enabled("real", &file) {
+                run(&a, "real", None, &cases, &mut scores)?;
+            }
+        }
+    }
+    ensure!(
+        !scores.is_empty() || a.only.as_deref() == Some("real") && a.file.is_none(),
+        "no matching cases"
+    );
+    print_scores(&scores);
+    if let Some(file) = &a.json {
+        fs::write(file, serde_json::to_vec_pretty(&scores)?)?;
+    }
+    Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn generated_booklets_are_reproducible() {
+        assert!(std::hint::black_box(BOOKS) * generate::PAGES >= 300);
+        let (pdf, cases) = generate::book(0);
+        assert_eq!(pdf, generate::book(0).0);
+        assert_eq!(
+            cases.len(),
+            lopdf::Document::load_mem(&pdf).unwrap().get_pages().len()
+        );
+        assert_ne!(pdf, generate::book(1).0);
+        assert_ne!(pdf, generate::undecodable());
+    }
+    #[test]
+    fn external_inventory_when_supplied() {
+        let cases = real().unwrap();
+        if cases.is_empty() {
+            return;
+        }
+        assert!(cases.values().map(Vec::len).sum::<usize>() >= 60);
+    }
+}
