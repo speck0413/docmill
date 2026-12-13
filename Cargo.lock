@@ -304,6 +304,7 @@ dependencies = [
  "csv",
  "ego-tree",
  "encoding_rs",
+ "fax",
  "image",
  "lopdf",
  "pulldown-cmark",

@@ -1,18 +1,19 @@
 [package]
-name="docmill"
-version="0.1.0"
-edition="2024"
-license="MIT"
+name = "docmill"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
 
 [dependencies]
-anyhow="1"
-lopdf={version="0.47",default-features=false}
-zip={version="2.6",default-features=false,features=["deflate"]}
-roxmltree="0.21"
-scraper={version="0.22",default-features=false}
-pulldown-cmark={version="0.13",default-features=false,features=["html"]}
-csv="1"
-image={version="0.25",default-features=false,features=["jpeg","png","gif","bmp","webp","tiff"]}
-base64="0.22"
-encoding_rs="0.8"
-ego-tree="0.10"
+anyhow = "1"
+lopdf = { version = "0.47", default-features = false }
+zip = { version = "2.6", default-features = false, features = ["deflate"] }
+roxmltree = "0.21"
+scraper = { version = "0.22", default-features = false }
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+csv = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "bmp", "webp", "tiff"] }
+base64 = "0.22"
+encoding_rs = "0.8"
+ego-tree = "0.10"
+fax = "0.2"

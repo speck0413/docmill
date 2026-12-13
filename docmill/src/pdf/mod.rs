@@ -316,6 +316,36 @@ fn decode_pixels(doc: &Pdf, st: &Stream) -> Option<image::DynamicImage> {
     if w == 0 || h == 0 || w as u64 * h as u64 > 50_000_000 {
         return None;
     }
+    if name(d, b"Filter") == b"CCITTFaxDecode" {
+        let params = get(doc, d, b"DecodeParms")?.as_dict().ok()?;
+        if number(params, b"K", 0.) >= 0. {
+            return None;
+        }
+        let invert = params
+            .get(b"BlackIs1")
+            .and_then(Obj::as_bool)
+            .unwrap_or(false)
+            ^ array(doc, d, b"Decode")
+                .and_then(|a| a.first())
+                .is_some_and(|v| num(v) == 1.);
+        let mut v = Vec::with_capacity((w * h) as usize);
+        let width = u16::try_from(w).ok()?;
+        fax::decoder::decode_g4(
+            st.content.iter().copied(),
+            width,
+            Some(u16::try_from(h).ok()?),
+            |row| {
+                v.extend(fax::decoder::pels(row, width).map(|p| {
+                    if (p == fax::Color::White) ^ invert {
+                        255
+                    } else {
+                        0
+                    }
+                }));
+            },
+        )?;
+        return image::GrayImage::from_raw(w, h, v).map(Into::into);
+    }
     let b = st.get_plain_content_with_limit(200 << 20).ok()?;
     let cs = get(doc, d, b"ColorSpace").or_else(|| get(doc, d, b"CS"))?;
     let size = w as usize * h as usize;
@@ -348,6 +378,17 @@ fn decode_pixels(doc: &Pdf, st: &Stream) -> Option<image::DynamicImage> {
         }
         return image::RgbImage::from_raw(w, h, rgb).map(Into::into);
     }
+    // Approximate ICC CMYK using the number of components. No color management.
+    let cmyk = matches!(cs.as_name(), Ok(b"DeviceCMYK" | b"CMYK"))
+        || cs.as_array().is_ok_and(|arr| {
+            arr.len() == 2
+                && arr[0].as_name().ok() == Some(b"ICCBased")
+                && doc
+                    .dereference(&arr[1])
+                    .ok()
+                    .and_then(|(_, x)| x.as_stream().ok())
+                    .is_some_and(|s| number(&s.dict, b"N", 0.) == 4.)
+        });
     match bits {
         1 => {
             let stride = (w as usize).div_ceil(8);
@@ -365,7 +406,7 @@ fn decode_pixels(doc: &Pdf, st: &Stream) -> Option<image::DynamicImage> {
         }
         8 if b.len() == size => image::GrayImage::from_raw(w, h, b).map(Into::into),
         8 if b.len() == size * 3 => image::RgbImage::from_raw(w, h, b).map(Into::into),
-        8 if matches!(cs.as_name(), Ok(b"DeviceCMYK" | b"CMYK")) && b.len() == size * 4 => {
+        8 if cmyk && b.len() == size * 4 => {
             let rgb = b
                 .as_chunks::<4>()
                 .0
@@ -469,4 +510,39 @@ pub fn read(out: &mut Document, data: &[u8]) -> Result<()> {
     }
     layout::assemble(out, canvases);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lopdf::dictionary;
+    #[test]
+    fn fax_scan() {
+        let mut writer = fax::encoder::Encoder::new(fax::VecWriter::new());
+        writer
+            .encode_line([fax::Color::Black, fax::Color::White].into_iter(), 2)
+            .unwrap();
+        let data = writer.finish().unwrap().finish();
+        let s = Stream::new(
+            dictionary! {"Width"=>2,"Height"=>1,"ColorSpace"=>"DeviceGray","Filter"=>"CCITTFaxDecode","DecodeParms"=>dictionary!{"K"=>-1,"Columns"=>2}},
+            data,
+        );
+        assert_eq!(
+            decode_image(&Pdf::new(), &s).unwrap().to_luma8().as_raw(),
+            &[0, 255]
+        )
+    }
+    #[test]
+    fn four_channel_profile() {
+        let mut doc = Pdf::new();
+        let icc = doc.add_object(Stream::new(dictionary! {"N"=>4}, vec![]));
+        let s = Stream::new(
+            dictionary! {"Width"=>1,"Height"=>1,"ColorSpace"=>vec!["ICCBased".into(),icc.into()]},
+            vec![255, 0, 0, 0],
+        );
+        assert_eq!(
+            decode_image(&doc, &s).unwrap().to_rgb8().as_raw(),
+            &[0, 255, 255]
+        )
+    }
 }
