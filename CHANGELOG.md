@@ -4,6 +4,23 @@
 
 ### Fixed
 
+- Figure captions in capitals ("FIGURE 2-1:"), without a stop or a space
+  ("Fig.3 Pulse Waveform", "Figure 5 Typical Application", "图1 典型应用")
+  or with a dash ("Figure 4 - Enable") are recognised; a sentence such as
+  "Figure 3 shows" is not. A caption broken into kerned runs inside its
+  label ("Fig", ".8 Safe O", "perating") is joined.
+- Default build: two drawings side by side or stacked, each over its own
+  figure label, become two pictures when they were read as one region. An
+  image that holds both drawings, with a caption under each half, is cut
+  along the blank gutter between them and each part is trimmed to its ink.
+- Default build: on a page whose captions are titles above their
+  drawings, each caption takes the drawing below it.
+- Default build: a QR code drawn as small filled squares, painted as a
+  stencil mask or placed as a small image in a page corner is kept as a
+  picture.
+- Default build: a blank text run no longer ends the drawing above a
+  caption, and captioned plots only merge into one montage when none of
+  them spans the page width.
 - Default build: a part name set larger than the caption inside a
   schematic, with wires on both sides, no longer cuts the drawing short
   or loses it; only a heading without linework beside it bounds a

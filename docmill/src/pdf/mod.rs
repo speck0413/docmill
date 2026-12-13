@@ -119,6 +119,8 @@ struct Canvas {
     regions: Vec<[f32; 4]>,
     diagonals: Vec<[f32; 4]>,
     marks: Vec<[f32; 4]>,
+    /// Images that read as a matrix code, such as a QR code.
+    codes: Vec<[f32; 4]>,
     strokes: Vec<ink::Segment>,
     last_rotation: i8,
     calls: usize,
@@ -462,8 +464,22 @@ impl<'a> Engine<'a> {
                                     .unwrap_or(false) =>
                             {
                                 let img = decode_image(self.doc, stream);
-                                c.pics
-                                    .push((s.ctm.rect(0., 0., 1., 1.), self.output.image(img)));
+                                let rect = s.ctm.rect(0., 0., 1., 1.);
+                                if img.as_ref().is_some_and(figures::images::code) {
+                                    c.codes.push(rect)
+                                }
+                                c.pics.push((rect, self.output.image(img)));
+                            }
+                            // A stencil mask paints glyphs and symbols, but a
+                            // QR code is often one too.
+                            b"Image" => {
+                                if let Some(img) =
+                                    decode_mask(self.doc, stream).filter(figures::images::code)
+                                {
+                                    let rect = s.ctm.rect(0., 0., 1., 1.);
+                                    c.codes.push(rect);
+                                    c.pics.push((rect, self.output.image(Some(img))));
+                                }
                             }
                             _ => {}
                         }
@@ -474,6 +490,39 @@ impl<'a> Engine<'a> {
         }
         Ok(())
     }
+}
+/// One bit per sample; samples of 0 are painted unless Decode is [1 0].
+fn decode_mask(doc: &Pdf, st: &Stream) -> Option<image::DynamicImage> {
+    let d = &st.dict;
+    let w = number(d, b"Width", 0.) as u32;
+    let h = number(d, b"Height", 0.) as u32;
+    if !(21..=4096).contains(&w) || !(21..=4096).contains(&h) {
+        return None;
+    }
+    if name(d, b"Filter") == b"CCITTFaxDecode" {
+        return decode_pixels(doc, st);
+    }
+    let paint = if array(doc, d, b"Decode")
+        .and_then(|a| a.first())
+        .is_some_and(|v| num(v) == 1.)
+    {
+        1
+    } else {
+        0
+    };
+    let b = st.get_plain_content_with_limit(8 << 20).ok()?;
+    let stride = (w as usize).div_ceil(8);
+    if b.len() < stride * h as usize {
+        return None;
+    }
+    let mut v = Vec::with_capacity((w * h) as usize);
+    for y in 0..h as usize {
+        for x in 0..w as usize {
+            let bit = (b[y * stride + x / 8] >> (7 - x % 8)) & 1;
+            v.push(if bit == paint { 0 } else { 255 });
+        }
+    }
+    image::GrayImage::from_raw(w, h, v).map(Into::into)
 }
 fn decode_image(doc: &Pdf, st: &Stream) -> Option<image::DynamicImage> {
     let img = decode_pixels(doc, st)?;

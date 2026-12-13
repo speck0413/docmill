@@ -16,7 +16,7 @@ impl<'a> Crops<'a> {
         }
     }
 
-    pub(in crate::pdf) fn paint(&mut self, d: &mut Document, rect: Rect) -> Option<(Block, Rect)> {
+    fn page(&mut self, d: &mut Document) -> Option<&image::RgbImage> {
         if self.image.is_none() {
             match raster(self.source.take()?, self.number, 2.) {
                 Ok(img) => self.image = Some(img),
@@ -26,7 +26,40 @@ impl<'a> Crops<'a> {
                 }
             }
         }
-        let img = self.image.as_ref()?;
+        self.image.as_ref()
+    }
+
+    /// Whether each column (or row) of the page raster inside `rect` is
+    /// blank, in points from its left (or top) edge.
+    pub(in crate::pdf) fn blank(
+        &mut self,
+        d: &mut Document,
+        rect: Rect,
+        columns: bool,
+    ) -> Option<Vec<bool>> {
+        let img = self.page(d)?;
+        let px = |v: f32, n: u32| ((v * 2.).round().max(0.) as u32).min(n);
+        let (l, r) = (px(rect[0], img.width()), px(rect[2], img.width()));
+        let (t, b) = (px(rect[1], img.height()), px(rect[3], img.height()));
+        if l + 2 > r || t + 2 > b {
+            return None;
+        }
+        let ink = |x: u32, y: u32| img.get_pixel(x, y).0.iter().any(|&v| v < 200);
+        let lines = if columns {
+            (l..r)
+                .map(|x| !(t..b).any(|y| ink(x, y)))
+                .collect::<Vec<_>>()
+        } else {
+            (t..b)
+                .map(|y| !(l..r).any(|x| ink(x, y)))
+                .collect::<Vec<_>>()
+        };
+        // Two pixels per point.
+        Some(lines.chunks(2).map(|p| p.iter().all(|&v| v)).collect())
+    }
+
+    pub(in crate::pdf) fn paint(&mut self, d: &mut Document, rect: Rect) -> Option<(Block, Rect)> {
+        let img = self.page(d)?;
         let [x, y, u, v] = rect;
         let (l, w) = window(x, u, img.width())?;
         let (t, h) = window(y, v, img.height())?;
@@ -82,6 +115,41 @@ fn clip_or_pad_shallow_figures() {
     assert_eq!(window(f32::NAN, 30., 500), None);
 }
 
+/// A matrix code: square, two-tone and about half dark, with many
+/// light and dark runs along every row and column. A logo or a symbol
+/// has few.
+pub(in crate::pdf) fn code(img: &image::DynamicImage) -> bool {
+    let (w, h) = (img.width(), img.height());
+    if w < 21 || h < 21 || w > 4096 || h > 4096 || !(0.8..=1.25).contains(&(w as f32 / h as f32)) {
+        return false;
+    }
+    let luma = img.to_luma8();
+    let (mut dark, mut grey) = (0usize, 0usize);
+    for p in luma.pixels() {
+        dark += usize::from(p.0[0] < 128);
+        grey += usize::from((64..192).contains(&p.0[0]));
+    }
+    let total = (w * h) as usize;
+    if grey * 10 > total || !(total / 4..=total * 3 / 4).contains(&dark) {
+        return false;
+    }
+    let runs = |n: u32, at: &dyn Fn(u32) -> bool| (1..n).filter(|&i| at(i) != at(i - 1)).count();
+    let lines = 16;
+    let across: usize = (1..=lines)
+        .map(|k| {
+            let y = h * k / (lines + 1);
+            runs(w, &|x| luma.get_pixel(x, y).0[0] < 128)
+        })
+        .sum();
+    let down: usize = (1..=lines)
+        .map(|k| {
+            let x = w * k / (lines + 1);
+            runs(h, &|y| luma.get_pixel(x, y).0[0] < 128)
+        })
+        .sum();
+    across >= 8 * lines as usize && down >= 8 * lines as usize
+}
+
 pub(in crate::pdf) fn ornament(c: &Canvas, r: Rect) -> bool {
     let (w, h) = (c.page.width, c.page.height);
     let [x, y, u, v] = r;
@@ -96,6 +164,7 @@ pub(in crate::pdf) fn ornament(c: &Canvas, r: Rect) -> bool {
     small
         && corner
         && body
+        && !c.codes.iter().any(|&q| inside(r, q))
         && !c.pics.iter().any(|(q, _)| tile(*q, r))
         && !c
             .page

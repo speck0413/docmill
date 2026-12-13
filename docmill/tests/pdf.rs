@@ -567,3 +567,241 @@ fn large_part_label_stays_inside_its_schematic() {
     let [_, top, _, bottom] = rects[0];
     assert!(top < 62. && bottom > 238. && bottom < 265., "{rects:?}");
 }
+
+// Several captioned drawings in one picture, and matrix codes. The
+// layout model of the full build decides these pages itself.
+#[cfg(not(feature = "full"))]
+mod captioned_drawings {
+    use super::*;
+
+    fn pictures(d: &docmill::Document) -> Vec<[f32; 4]> {
+        let p = &d.pages[0];
+        p.blocks
+            .iter()
+            .zip(&p.bounds)
+            .filter(|(b, _)| matches!(b, Block::Picture(_)))
+            .map(|(_, r)| *r)
+            .collect()
+    }
+
+    /// A small timing diagram: two signal rows with edges and dashed markers.
+    fn waveform(x: i32, y: i32) -> String {
+        let mut s = String::new();
+        for (k, name) in ["EN", "OUT"].iter().enumerate() {
+            let b = y + 60 - 35 * k as i32;
+            s += &format!(
+                "{x} {b} m {} {b} l {} {} l {} {} l {} {b} l {} {b} l S BT /D 6 Tf {} {} Td ({name}) Tj ET ",
+                x + 40,
+                x + 40 + 6 * k as i32,
+                b + 14,
+                x + 100,
+                b + 14,
+                x + 100 + 8 * k as i32,
+                x + 150,
+                x - 2,
+                b + 4
+            );
+        }
+        for dx in [40, 100] {
+            s += &format!(
+                "[2 2] 0 d {} {} m {} {} l S [] 0 d ",
+                x + dx,
+                y,
+                x + dx,
+                y + 80
+            );
+        }
+        s
+    }
+
+    // Two drawings side by side, each over its own caption set in capitals,
+    // are two pictures, each tight around its own drawing.
+    #[test]
+    fn side_by_side_drawings_keep_their_own_captions() {
+        let content = format!(
+            "BT /F 10 Tf 20 470 Td (The output follows the enable input after a short delay.) Tj ET {}{}BT /D 8 Tf 40 280 Td (FIGURE 1-1: Enable Timing) Tj 170 0 Td (FIGURE 1-2: Disable Timing) Tj ET BT /F 10 Tf 20 240 Td (Both delays are measured from the midpoint of the input edge.) Tj ET",
+            waveform(30, 300),
+            waveform(215, 300)
+        );
+        let d = parse("pdf", &pdf(&[&content])).unwrap();
+        let rects = pictures(&d);
+        assert_eq!(rects.len(), 2, "{rects:?}");
+        assert!(rects.iter().any(|r| r[0] > 15. && r[2] < 195.), "{rects:?}");
+        assert!(
+            rects.iter().any(|r| r[0] > 200. && r[2] < 380.),
+            "{rects:?}"
+        );
+        assert!(
+            rects.iter().all(|r| r[1] > 110. && r[3] < 210.),
+            "{rects:?}"
+        );
+    }
+
+    // Captions set as titles above their drawings belong to the drawing
+    // below them, not to the one above.
+    #[test]
+    fn titles_above_stacked_drawings_own_the_drawing_below() {
+        let content = format!(
+            "BT /F 10 Tf 20 480 Td (Switching characteristics are shown below.) Tj ET BT /D 8 Tf 20 447 Td (Figure 5 - Turn-on Timing) Tj ET {}BT /D 8 Tf 20 337 Td (Figure 6 - Turn-off Timing) Tj ET {}BT /F 10 Tf 20 200 Td (Both delays are measured from the midpoint of the input edge.) Tj ET",
+            waveform(100, 360),
+            waveform(100, 250)
+        );
+        let d = parse("pdf", &pdf(&[&content])).unwrap();
+        let rects = pictures(&d);
+        assert_eq!(rects.len(), 2, "{rects:?}");
+        // Top-left origin: the first drawing spans 60..140, the second 170..250.
+        assert!(rects.iter().any(|r| r[1] > 50. && r[3] < 150.), "{rects:?}");
+        assert!(
+            rects.iter().any(|r| r[1] > 160. && r[3] < 260.),
+            "{rects:?}"
+        );
+    }
+
+    /// A page whose resources hold one image, `Q`, of the given samples.
+    fn pdf_with_image(
+        content: &str,
+        width: i64,
+        height: i64,
+        mask: bool,
+        data: Vec<u8>,
+    ) -> Vec<u8> {
+        let mut d = Document::with_version("1.5");
+        let pages = d.new_object_id();
+        let font = d.add_object(dictionary! {"Type"=>"Font","Subtype"=>"Type1","BaseFont"=>"Helvetica","Encoding"=>"WinAnsiEncoding"});
+        let mut info =
+            dictionary! {"Type"=>"XObject","Subtype"=>"Image","Width"=>width,"Height"=>height};
+        if mask {
+            info.set("ImageMask", true);
+            info.set("BitsPerComponent", 1);
+        } else {
+            info.set("ColorSpace", "DeviceGray");
+            info.set("BitsPerComponent", 8);
+        }
+        let image = d.add_object(Stream::new(info, data));
+        let stream = d.add_object(Stream::new(dictionary! {}, content.as_bytes().to_vec()));
+        let page = d.add_object(dictionary! {"Type"=>"Page","Parent"=>pages,"Contents"=>stream});
+        d.objects.insert(pages, dictionary!{"Type"=>"Pages","Count"=>1,"Kids"=>vec![Object::Reference(page)],"MediaBox"=>vec![0.into(),0.into(),400.into(),500.into()],"Resources"=>dictionary!{"Font"=>dictionary!{"F"=>font},"XObject"=>dictionary!{"Q"=>image}}}.into());
+        let root = d.add_object(dictionary! {"Type"=>"Catalog","Pages"=>pages});
+        d.trailer.set("Root", root);
+        let mut v = vec![];
+        d.save_to(&mut v).unwrap();
+        v
+    }
+
+    /// A deterministic 25 by 25 module pattern with three finder squares.
+    fn modules() -> Vec<Vec<bool>> {
+        let mut seed = 7u32;
+        let mut grid = vec![vec![false; 25]; 25];
+        for row in grid.iter_mut() {
+            for v in row.iter_mut() {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                *v = seed >> 16 & 1 == 1;
+            }
+        }
+        for (x, y) in [(0, 0), (18, 0), (0, 18)] {
+            for i in 0..7 {
+                for j in 0..7 {
+                    grid[y + i][x + j] = i == 0
+                        || i == 6
+                        || j == 0
+                        || j == 6
+                        || (2..=4).contains(&i) && (2..=4).contains(&j);
+                }
+            }
+        }
+        grid
+    }
+
+    const BODY: &str = "BT /F 10 Tf 20 300 Td (Low-dropout regulator with enable input and soft start.) Tj 0 -14 Td (The output stays within one percent over load and temperature.) Tj ET";
+
+    // A QR code drawn as small filled squares on one pitch is a picture.
+    #[test]
+    fn vector_matrix_code_is_a_picture() {
+        let mut content = String::from("0 g ");
+        for (i, row) in modules().iter().enumerate() {
+            for (j, &dark) in row.iter().enumerate() {
+                if dark {
+                    content += &format!(
+                        "{} {} 2.4 2.4 re ",
+                        300. + 2.4 * j as f32,
+                        480. - 2.4 * (i + 1) as f32
+                    );
+                }
+            }
+        }
+        content += "f ";
+        content += BODY;
+        let d = parse("pdf", &pdf(&[&content])).unwrap();
+        let rects = pictures(&d);
+        assert_eq!(rects.len(), 1, "{rects:?}");
+        let [l, t, r, b] = rects[0];
+        assert!(
+            (l - 300.).abs() < 1.
+                && (t - 20.).abs() < 1.
+                && (r - 360.).abs() < 1.
+                && (b - 80.).abs() < 1.,
+            "{rects:?}"
+        );
+    }
+
+    // A QR code painted as a stencil mask in a page corner is a picture, not
+    // an ornament.
+    #[test]
+    fn stencil_matrix_code_is_a_picture() {
+        let grid = modules();
+        let size = 25 * 4;
+        let stride = (size as usize).div_ceil(8);
+        let mut data = vec![0xffu8; stride * size as usize];
+        for y in 0..size as usize {
+            for x in 0..size as usize {
+                if grid[y / 4][x / 4] {
+                    data[y * stride + x / 8] &= !(0x80 >> (x % 8));
+                }
+            }
+        }
+        let content = format!("q 60 0 0 60 320 420 cm /Q Do Q {BODY}");
+        let d = parse("pdf", &pdf_with_image(&content, size, size, true, data)).unwrap();
+        let rects = pictures(&d);
+        assert_eq!(rects.len(), 1, "{rects:?}");
+        assert!(
+            (rects[0][0] - 320.).abs() < 1. && (rects[0][1] - 20.).abs() < 1.,
+            "{rects:?}"
+        );
+    }
+
+    // One image can hold two drawings, each captioned under its half: each
+    // caption gets its own part, cut along the blank gutter.
+    #[test]
+    fn one_image_with_two_captioned_drawings_is_cut() {
+        let (w, h) = (360usize, 100usize);
+        let mut data = vec![255u8; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let left = (10..160).contains(&x);
+                let right = (200..350).contains(&x);
+                let edge = y % 25 == 5 || x % 30 == 15;
+                if (left || right) && (10..90).contains(&y) && edge {
+                    data[y * w + x] = 0;
+                }
+            }
+        }
+        let content = String::from(
+            "q 360 0 0 100 20 300 cm /Q Do Q BT /F 8 Tf 40 288 Td (Figure 3. Inverting Amplifier) Tj 190 0 Td (Figure 4. Buffer) Tj ET BT /F 10 Tf 20 250 Td (Both circuits use the same supply.) Tj ET",
+        );
+        let d = parse(
+            "pdf",
+            &pdf_with_image(&content, w as i64, h as i64, false, data),
+        )
+        .unwrap();
+        let rects = pictures(&d);
+        assert_eq!(rects.len(), 2, "{rects:?}");
+        assert!(
+            rects.iter().any(|r| r[0] >= 29. && r[2] <= 181.),
+            "{rects:?}"
+        );
+        assert!(
+            rects.iter().any(|r| r[0] >= 219. && r[2] <= 371.),
+            "{rects:?}"
+        );
+    }
+}

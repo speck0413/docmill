@@ -1,8 +1,10 @@
 //! Match numbered captions to painted frames or the band of graphics above them.
+mod codes;
 pub(super) mod drawings;
 pub(super) mod images;
 pub(super) mod panels;
 mod plots;
+mod split;
 pub(super) mod vectors;
 use super::*;
 pub(super) use images::Crops;
@@ -19,16 +21,81 @@ pub(super) fn union(a: Rect, b: Rect) -> Rect {
     ]
 }
 pub(super) fn caption(c: &Cell) -> bool {
-    ["Figure ", "Fig. ", "图 "].iter().any(|s| {
-        c.text.trim().strip_prefix(s).is_some_and(|v| {
-            v.starts_with(char::is_numeric)
-                && v.split_whitespace().next().is_some_and(|n| {
-                    (n.ends_with('.') || n.ends_with(':'))
-                        && n.chars().all(|c| c.is_alphanumeric() || ".:-".contains(c))
-                })
-        })
-    })
+    numbered_figure(&c.text)
 }
+
+/// "Figure 3." and "Fig. 3:" introduce a caption. Many datasheets drop
+/// the stop or the space or set the label in capitals ("FIGURE 2-1:",
+/// "Fig.3 Pulse Waveform", "Figure 4 - Enable", "图1 典型应用"); then the
+/// title must start like one, so a sentence such as "Figure 3 shows"
+/// stays running text.
+fn numbered_figure(text: &str) -> bool {
+    let text = text.trim();
+    let head = text.get(..6).unwrap_or(text);
+    let v = if head.eq_ignore_ascii_case("figure") {
+        &text[6..]
+    } else if let Some(v) = text.strip_prefix('图') {
+        v
+    } else if text.get(..3).is_some_and(|h| h.eq_ignore_ascii_case("fig")) {
+        let v = &text[3..];
+        v.strip_prefix('.').unwrap_or(v)
+    } else {
+        return false;
+    };
+    let spaced = v.starts_with(' ');
+    let v = v.trim_start();
+    if !v.starts_with(|c: char| c.is_ascii_digit()) {
+        return false;
+    }
+    let mut words = v.split_whitespace();
+    let Some(n) = words.next() else {
+        return false;
+    };
+    if !n.chars().all(|c| c.is_alphanumeric() || ".:-".contains(c)) {
+        return false;
+    }
+    if spaced && (n.ends_with('.') || n.ends_with(':')) {
+        return true;
+    }
+    n.trim_end_matches(['.', ':'])
+        .split(['-', '.'])
+        .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+        && text.chars().count() <= 100
+        && words.next().is_some_and(|w| {
+            matches!(w, "-" | "–" | "—" | "|")
+                || w.starts_with(|c: char| c.is_uppercase() || c > '\u{2e80}')
+                    && !w.ends_with([',', ';'])
+        })
+}
+
+#[test]
+fn figure_numbers_with_or_without_a_stop() {
+    for t in [
+        "Figure 3. Enable Timing",
+        "Fig. 2: Output",
+        "Figure 7-1. Power-Up",
+        "FIGURE 2-1: Switching Time",
+        "Fig.1 Typical Output Characteristics",
+        "Fig 4. Typical Application",
+        "Figure 5 Typical Application Circuit",
+        "Figure 6 - Disable Timing",
+        "图1 典型应用电路",
+        "Fig. 4 Pulse Waveform",
+    ] {
+        assert!(numbered_figure(t), "{t}");
+    }
+    for t in [
+        "Figure 3 shows the timing.",
+        "Figure 1",
+        "Figures 3 and 4 show",
+        "Fig.1a",
+        "Fight 3 Rounds",
+        "Figure 2, Figure 3 and Figure 4 show",
+    ] {
+        assert!(!numbered_figure(t), "{t}");
+    }
+}
+
 // A figure number can introduce a register grid below the title. Its
 // consecutive bit positions are much stronger evidence than marks above.
 pub(super) fn register(page: &Page, cap: &Cell) -> bool {
@@ -50,6 +117,14 @@ pub(super) fn register(page: &Page, cap: &Cell) -> bool {
             .all(|w| (w[0].0[1] - w[1].0[1]).abs() < 1. && w[1].1.checked_add(1) == Some(w[0].1))
 }
 
+/// "Figure", "FIG." or "图" set without its number.
+fn label_word(s: &str) -> bool {
+    ["figure", "fig.", "fig"]
+        .iter()
+        .any(|w| s.eq_ignore_ascii_case(w))
+        || s == "图"
+}
+
 /// A figure label can be set as its own run, apart from its number.
 /// Join the two so that the caption is recognised as one. A reference
 /// inside a sentence has words before it on the same line.
@@ -57,7 +132,7 @@ pub(super) fn join_labels(cells: &mut Vec<Cell>) {
     let mut i = 0;
     while i + 1 < cells.len() {
         let (a, b) = (&cells[i], &cells[i + 1]);
-        if matches!(a.text.trim(), "Figure" | "Fig." | "图")
+        if label_word(a.text.trim())
             && b.text.starts_with(|c: char| c.is_ascii_digit())
             && (a.size - b.size).abs() < a.size * 0.1
             && (a.bbox[1] - b.bbox[1]).abs() < a.size * 0.3
@@ -73,6 +148,59 @@ pub(super) fn join_labels(cells: &mut Vec<Cell>) {
             let a = &mut cells[i];
             a.text = format!("{} {}", a.text.trim_end(), b.text);
             a.bbox = union(a.bbox, b.bbox);
+        }
+        i += 1;
+    }
+    // Kerned captions can break anywhere, even inside the label
+    // ("Fig" ".8 Safe O" "perating"). Join the runs that follow on the
+    // line until the label reads as a caption.
+    let mut i = 0;
+    while i < cells.len() {
+        let a = &cells[i];
+        let t = a.text.trim_start();
+        if caption(a)
+            || !(t.get(..3).is_some_and(|h| h.eq_ignore_ascii_case("fig")) || t.starts_with('图'))
+            || cells.iter().any(|p| {
+                (p.bbox[1] - a.bbox[1]).abs() < a.size * 0.3
+                    && (-a.size * 0.1..a.size * 2.).contains(&(a.bbox[0] - p.bbox[2]))
+                    && !p.text.trim().is_empty()
+            })
+        {
+            i += 1;
+            continue;
+        }
+        let mut text = a.text.clone();
+        let mut bbox = a.bbox;
+        let mut end = None;
+        for (k, b) in cells.iter().enumerate().skip(i + 1).take(6) {
+            let gap = b.bbox[0] - bbox[2];
+            let next = b.text.trim_start();
+            if (a.size - b.size).abs() >= a.size * 0.1
+                || (a.bbox[1] - b.bbox[1]).abs() >= a.size * 0.3
+                || !(-a.size * 0.1..a.size * 1.5).contains(&gap)
+                || next.get(..3).is_some_and(|h| h.eq_ignore_ascii_case("fig"))
+                || next.starts_with('图')
+            {
+                break;
+            }
+            if gap > a.size * 0.25
+                && !text.ends_with(char::is_whitespace)
+                && !b.text.starts_with(char::is_whitespace)
+                && !next.starts_with(['.', ':'])
+            {
+                text.push(' ');
+            }
+            text.push_str(&b.text);
+            bbox = union(bbox, b.bbox);
+            if numbered_figure(&text) {
+                end = Some(k);
+                break;
+            }
+        }
+        if let Some(k) = end {
+            cells.drain(i + 1..=k);
+            cells[i].text = text;
+            cells[i].bbox = bbox;
         }
         i += 1;
     }
@@ -162,7 +290,7 @@ fn kinds(page: &Page) -> Vec<Line> {
             .join(" ");
         let mut words = text.split_whitespace();
         let (n, word) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
-        let titled = matches!(n, "Figure" | "Fig." | "图") && word.starts_with(char::is_numeric);
+        let titled = label_word(n) && word.starts_with(char::is_numeric);
         let heading = chars >= 12
             && n.contains('.')
             && n.starts_with(|c: char| c.is_ascii_digit())
@@ -315,6 +443,7 @@ pub(super) fn locate(c: &Canvas, cap: &Cell) -> Option<Rect> {
         .enumerate()
         .filter(|&(k, p)| {
             p.bbox[3] < y - 5.
+                && !p.text.trim().is_empty()
                 && (prose[k] && p.size >= cap.size * 0.85
                     || layout::captions::numbered(&p.text)
                     || layout::captions::table_note(c, p)
@@ -387,7 +516,89 @@ pub(super) fn locate(c: &Canvas, cap: &Cell) -> Option<Rect> {
     Some(area)
 }
 
-fn touches(a: Rect, b: Rect, gap: f32) -> bool {
+/// The drawing under a caption set as its title: the mirror of
+/// [`locate`], bounded by the next caption, heading or running text.
+fn under(c: &Canvas, cap: &Cell) -> Option<Rect> {
+    let [x, y, u, v] = cap.bbox;
+    let mid = c.page.width / 2.;
+    let paired =
+        c.page.cells.iter().any(|o| {
+            caption(o) && (o.bbox[1] - y).abs() < 20. && (o.bbox[0] - x).abs() > mid * 0.55
+        });
+    let (left, right) = if !paired {
+        (0., c.page.width)
+    } else if x + u < 2. * mid {
+        (0., mid)
+    } else {
+        (mid, c.page.width)
+    };
+    let prose = prose(&c.page);
+    let ceiling = c
+        .page
+        .cells
+        .iter()
+        .enumerate()
+        .filter(|&(k, p)| {
+            p.bbox[1] > v + 5.
+                && !p.text.trim().is_empty()
+                && (prose[k] && p.size >= cap.size * 0.85
+                    || caption(p)
+                    || layout::captions::numbered(&p.text)
+                    || p.size > cap.size + 2. && !upright_label(p) && !amid(c, p, left, right)
+                    || p.text.len() > 75)
+                && p.bbox[2] > left
+                && p.bbox[0] < right
+        })
+        .map(|(_, p)| p.bbox[1])
+        .fold(c.page.height, f32::min);
+    let mut marks: Vec<_> = c
+        .marks
+        .iter()
+        .copied()
+        .chain(c.pics.iter().map(|p| p.0))
+        .filter(|&r| {
+            r[0] >= left - 1.
+                && r[2] <= right + 1.
+                && r[1] >= v - 1.
+                && r[3] <= ceiling + 1.
+                && r[1] < c.page.height * 0.92
+                && r[2] - r[0] < c.page.width * 0.94
+                && !underline(c, r)
+        })
+        .collect();
+    marks.sort_by(|a, b| a[1].total_cmp(&b[1]));
+    let mut area = *marks.first()?;
+    if area[1] - v > 65. {
+        return None;
+    }
+    for r in marks {
+        let gap = r[1] - area[3];
+        if gap > GAP || gap > 20. && r[3] - r[1] < 1.5 {
+            break;
+        }
+        area = union(area, r);
+    }
+    if area[3] - area[1] < 20. || area[2] - area[0] < 35. || area[2] < x || area[0] > u {
+        return None;
+    }
+    for p in &c.page.cells {
+        let [l, t, r, b] = p.bbox;
+        if l >= left
+            && r <= right
+            && t > v
+            && b <= ceiling
+            && b <= area[3] + 12.
+            && (p.size <= cap.size + 1. || upright_label(p))
+            && r >= area[0] - 48.
+            && l <= area[2] + 48.
+        {
+            area = union(area, p.bbox)
+        }
+    }
+    Some(area)
+}
+
+pub(super) fn touches(a: Rect, b: Rect, gap: f32) -> bool {
     a[0] <= b[2] + gap && b[0] <= a[2] + gap && a[1] <= b[3] + gap && b[1] <= a[3] + gap
 }
 
@@ -469,21 +680,51 @@ pub(super) fn extract(
     let mut regions = vec![];
     let mut notes = vec![];
     let framed = panels.is_some();
+    let mut montage = None;
     if let Some(plots) = panels {
         for (i, r) in plots {
             regions.push((i.map(|i| &c.page.cells[i]), r));
             c.regions.push(r);
         }
     } else {
-        for cap in c.page.cells.iter().filter(|p| caption(p)) {
-            if register(&c.page, cap) {
-                continue;
-            }
+        let pieces = split::shared(c, d, crops);
+        c.pics
+            .retain(|(p, _)| !pieces.iter().any(|(_, _, q)| q == p));
+        for &(i, r, _) in &pieces {
+            regions.push((Some(&c.page.cells[i]), r));
+            c.regions.push(r);
+        }
+        let caps = c
+            .page
+            .cells
+            .iter()
+            .enumerate()
+            .filter(|&(k, p)| {
+                caption(p) && !register(&c.page, p) && !pieces.iter().any(|q| q.0 == k)
+            })
+            .map(|(_, p)| p)
+            .collect::<Vec<_>>();
+        // Captions on one page sit on the same side of their drawings.
+        // Read them as titles above the drawing only when the drawing
+        // below is the nearer one for most of them.
+        let found = caps
+            .iter()
+            .map(|cap| (locate(c, cap), under(c, cap)))
+            .collect::<Vec<_>>();
+        let above = !found.is_empty()
+            && found.iter().zip(&caps).all(|((up, down), p)| {
+                down.is_some_and(|d| {
+                    up.is_none_or(|a| p.bbox[1] - a[3] > (d[1] - p.bbox[3]).max(0.) + 6.)
+                })
+            });
+        for (cap, (up, down)) in caps.into_iter().zip(found) {
             let rect = if let Some((r, annotation)) = drawings::noted(c, cap) {
                 notes.push((r, annotation));
                 Some(r)
+            } else if above {
+                down
             } else {
-                locate(c, cap)
+                up
             };
             if let Some(r) = rect {
                 let parts = columns(c, r);
@@ -500,9 +741,11 @@ pub(super) fn extract(
     // Include its individual captions in the bitmap and searchable text.
     if !framed
         && regions.len() >= 3
-        && regions
-            .iter()
-            .all(|(cap, r)| r[3] - r[1] > 55. && cap.is_some_and(|p| p.bbox[1] >= r[3]))
+        && regions.iter().all(|(cap, r)| {
+            r[3] - r[1] > 55.
+                && r[2] - r[0] < c.page.width * 0.6
+                && cap.is_some_and(|p| p.bbox[1] >= r[3])
+        })
         && regions.iter().any(|(_, r)| r[2] <= c.page.width * 0.52)
         && regions.iter().any(|(_, r)| r[0] >= c.page.width * 0.48)
     {
@@ -520,6 +763,7 @@ pub(super) fn extract(
         {
             regions = vec![(None, panel)];
             c.regions = vec![panel];
+            montage = Some(panel);
         }
     }
     if !framed {
@@ -532,9 +776,36 @@ pub(super) fn extract(
         c.regions = regions.iter().map(|(_, r)| *r).collect();
         regions.extend(uncaptioned(c).into_iter().map(|r| (None, r)));
     }
+    let codes = codes::codes(c)
+        .into_iter()
+        .filter(|&r| {
+            !regions.iter().any(|(_, p)| inside(*p, r))
+                && !c.pics.iter().any(|(p, _)| inside(*p, r))
+        })
+        .collect::<Vec<_>>();
+    regions.extend(codes.into_iter().map(|r| (None, r)));
     // Plot axes are the strongest evidence of where a chart ends: one
     // region can hold a whole grid of plots, spill into its neighbours or
     // miss an uncaptioned plot.
+    // Two drawings side by side or stacked, each over its own numbered
+    // caption, can still have been read as one: cut it between them.
+    let mut split = vec![];
+    for (cap, r) in regions {
+        let parts = if montage == Some(r) {
+            vec![]
+        } else {
+            split::by_captions(c, r)
+        };
+        if parts.is_empty() {
+            split.push((cap, r));
+        } else {
+            for (i, p) in parts {
+                c.regions.push(p);
+                split.push((Some(&c.page.cells[i]), p));
+            }
+        }
+    }
+    regions = split;
     let axes = plots::panels(c);
     if !axes.is_empty() {
         let mut split: Vec<(Option<&Cell>, Rect)> = vec![];
