@@ -51,7 +51,7 @@ fn pixels(x: &T, f: impl FnOnce(&[f32]) -> Vec<f32>) -> Result<Vec<f32>> {
     let (a, b) = l.contiguous_offsets().unwrap();
     Ok(f(&s.as_slice::<f32>()?[a..b]))
 }
-fn patches(x: &T, stride: usize) -> Result<T> {
+pub(super) fn patches(x: &T, stride: usize) -> Result<T> {
     let (n, c) = x.dims2()?;
     let w = n.isqrt();
     let out = w / stride;
@@ -74,7 +74,7 @@ fn patches(x: &T, stride: usize) -> Result<T> {
     })?;
     T::from_vec(data, (out * out, 9 * c), &Cpu)
 }
-fn pool(x: &T, max: bool) -> Result<T> {
+pub(super) fn pool(x: &T, max: bool) -> Result<T> {
     let (n, c) = x.dims2()?;
     let w = n.isqrt();
     let v = pixels(x, |s| {
@@ -221,12 +221,13 @@ impl Model {
         )
     }
     fn encode(&self, mut f: Vec<T>) -> Result<T> {
-        let pos = (0..400 * 256)
+        let side = f[2].dim(0)?.isqrt();
+        let pos = (0..side * side * 256)
             .map(|i| {
                 let index = if i % 256 < 128 {
-                    i / 256 / 20
+                    i / 256 / side
                 } else {
-                    i / 256 % 20
+                    i / 256 % side
                 };
                 let a = index as f64 / 10000f64.powf((i % 64) as f64 / 64.);
                 (if i % 128 < 64 { a.sin() } else { a.cos() }) as f32
@@ -234,12 +235,12 @@ impl Model {
             .collect();
         let p = "encoder.encoder.0.layers.0";
         f[2] = self.feed_forward(
-            &self.self_attention(&f[2], &T::from_vec(pos, (400, 256), &Cpu)?, p)?,
+            &self.self_attention(&f[2], &T::from_vec(pos, (side * side, 256), &Cpu)?, p)?,
             p,
             true,
         )?;
         for i in 0..2 {
-            let w = 20 << i;
+            let w = side << i;
             let h = self
                 .linear(&f[2 - i], &format!("encoder.lateral_convs.{i}"))?
                 .silu()?;
@@ -283,14 +284,15 @@ impl Model {
         let boxes = values(boxes)?;
         // Four samples per level and head. grid_sample with zero padding
         // and align_corners=false places pixel centres at half-integers.
+        let side = (source.dim(0)? / 21).isqrt() * 4;
         let data = pixels(&v, |src| {
             let mut out = vec![0.; 300 * 256];
             for (i, dst) in out.as_chunks_mut::<32>().0.iter_mut().enumerate() {
                 let b = &boxes[i / 8 * 4..];
                 for j in 0..12 {
                     let k = i * 12 + j;
-                    let w = 80i32 >> (j / 4);
-                    let base = [0, 6400, 8000][j / 4];
+                    let w = (side as i32) >> (j / 4);
+                    let base = [0, side * side, side * side * 5 / 4][j / 4];
                     let coord =
                         |a: usize| (b[a] + offsets[2 * k + a] * b[a + 2] * 0.125) * w as f32 - 0.5;
                     let (x, y) = (coord(0), coord(1));
@@ -319,7 +321,9 @@ impl Model {
         let source = self.encode(self.backbone(x)?)?;
         let mut anchors = vec![];
         let mut mask = vec![];
-        for w in [80, 40, 20] {
+        let n = source.dim(0)?;
+        let side = (n / 21).isqrt();
+        for w in [side * 4, side * 2, side] {
             for i in 0..w * w {
                 let at = |k| (k as f32 + 0.5) / w as f32;
                 let b = [at(i % w), at(i / w), 4. / w as f32, 4. / w as f32];
@@ -328,17 +332,17 @@ impl Model {
                 anchors.extend(b.map(|v| if valid { logit(v) } else { f32::MAX }));
             }
         }
-        let mem = source.broadcast_mul(&T::from_vec(mask, (8400, 1), &Cpu)?)?;
+        let mem = source.broadcast_mul(&T::from_vec(mask, (n, 1), &Cpu)?)?;
         let mem = self.norm(&self.linear(&mem, "enc_output.0")?, "enc_output.1")?;
         let scores = values(&self.linear(&mem, "enc_score_head")?.max(1)?)?;
-        let mut ids: Vec<u32> = (0..8400).collect();
+        let mut ids: Vec<u32> = (0..n as u32).collect();
         ids.select_nth_unstable_by(300, |&i, &j| {
             scores[j as usize].total_cmp(&scores[i as usize])
         });
         ids.truncate(300);
         let ids = T::from_vec(ids, 300, &Cpu)?;
         let mut h = mem.index_select(&ids, 0)?;
-        let a = T::from_vec(anchors, (8400, 4), &Cpu)?.index_select(&ids, 0)?;
+        let a = T::from_vec(anchors, (n, 4), &Cpu)?.index_select(&ids, 0)?;
         let mut boxes = sigmoid(&(self.head(&h, "enc_bbox_head", 3)? + a)?)?;
         for i in 0..6 {
             let p = format!("decoder.layers.{i}");
@@ -368,13 +372,22 @@ pub(super) struct Region {
 }
 impl Model {
     fn predict(&self, img: image::RgbImage, width: f32, height: f32) -> Result<Vec<Region>> {
-        let img = image::imageops::resize(&img, 640, 640, image::imageops::FilterType::Triangle);
+        self.predict_size(img, width, height, 448)
+    }
+    fn predict_size(
+        &self,
+        img: image::RgbImage,
+        width: f32,
+        height: f32,
+        size: u32,
+    ) -> Result<Vec<Region>> {
+        let img = image::imageops::resize(&img, size, size, image::imageops::FilterType::Triangle);
         let x = img
             .into_raw()
             .into_iter()
             .map(|v| v as f32 / 255.)
             .collect();
-        let (scores, b) = self.forward(T::from_vec(x, (640 * 640, 3), &Cpu)?)?;
+        let (scores, b) = self.forward(T::from_vec(x, ((size * size) as usize, 3), &Cpu)?)?;
         let boxes = values(&b)?;
         let mut regions = vec![];
         for (i, score) in values(&scores)?.into_iter().enumerate() {
@@ -403,18 +416,32 @@ pub(super) fn infer(pdf: &super::RenderPdf, cs: &mut [super::Canvas]) -> anyhow:
         .get_or_init(Model::load)
         .as_ref()
         .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let threads = std::thread::available_parallelism()?
-        .get()
-        .min(12)
-        .min(cs.len().max(1));
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
-        .build()?;
+    // Share the page budget across simultaneous attachment conversions.
+    static POOL: std::sync::OnceLock<std::result::Result<rayon::ThreadPool, String>> =
+        std::sync::OnceLock::new();
+    let pool = POOL
+        .get_or_init(|| {
+            let limit = std::env::var("DOCMILL_PAGES")
+                .ok()
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(12)
+                .clamp(1, 12);
+            let threads = std::thread::available_parallelism()
+                .map_or(1, |n| n.get())
+                .min(limit);
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
     pool.install(|| {
         cs.par_iter_mut().try_for_each(|c| -> anyhow::Result<()> {
             let n = c.page.number.unwrap();
             let img = super::raster(pdf, n, 1.)?;
             c.detected = model.predict(img, c.page.width, c.page.height)?;
+            super::layout::prepare(c, pdf);
             Ok(())
         })
     })
@@ -436,7 +463,7 @@ fn pinout_regions() -> anyhow::Result<()> {
     let img = super::render_page(&data, 3, 1.)?;
     let width = img.width() as f32;
     let height = img.height() as f32;
-    let regions = Model::load()?.predict(img, width, height)?;
+    let regions = Model::load()?.predict_size(img, width, height, 640)?;
     let pictures: Vec<_> = regions
         .iter()
         .filter(|r| r.label == 6 && r.rect[3] - r.rect[1] >= 50.)

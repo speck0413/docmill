@@ -2,17 +2,6 @@
 use super::*;
 use post::{Cluster, Label::*};
 type Rect = [f32; 4];
-struct Item {
-    rect: Rect,
-    blocks: Vec<Block>,
-}
-fn distance(a: Rect, b: Rect) -> f32 {
-    if a[2] < b[0] || b[2] < a[0] {
-        return f32::INFINITY;
-    }
-    let gap = (a[1] - b[3]).max(b[1] - a[3]).max(0.);
-    gap + 0.02 * (a[0] + a[2] - b[0] - b[2]).abs()
-}
 fn text(page: &Page, reg: &Cluster) -> String {
     let mut s = String::new();
     for row in lines(
@@ -35,47 +24,55 @@ fn text(page: &Page, reg: &Cluster) -> String {
     }
     s
 }
-// Detect column bands between full-width items, then read each column down.
-fn ordered(mut items: Vec<Item>, w: f32) -> Vec<Block> {
-    items.sort_by(|a, b| {
-        a.rect[1]
-            .total_cmp(&b.rect[1])
-            .then(a.rect[0].total_cmp(&b.rect[0]))
-    });
-    let mut out = vec![];
-    let mut columns = [vec![], vec![]];
-    for item in items {
-        if item.rect[2] <= w * 0.505 {
-            columns[0].push(item)
-        } else if item.rect[0] >= w * 0.495 {
-            columns[1].push(item)
-        } else {
-            flush(&mut columns, &mut out);
-            out.extend(item.blocks);
+fn arrange(clusters: &mut Vec<Cluster>, page: &Page, rules: &[Rect]) {
+    clusters.retain(|c| !matches!(c.label, Header | Footer | Form | KeyValue));
+    let rects = clusters.iter().map(|r| r.rect).collect::<Vec<_>>();
+    let ids = reading::order(&rects, page.width, page.height, rules);
+    let mut old = clusters.drain(..).map(Some).collect::<Vec<_>>();
+    clusters.extend(ids.into_iter().map(|i| old[i].take().unwrap()));
+}
+
+// Match adjacent runs in reading order. The stable distance sort gives
+// the preceding graphic priority on ties. Consecutive footnotes stay
+// immediately after their graphic, even when a caption moves above it.
+fn captions(clusters: &[Cluster]) -> Vec<Option<usize>> {
+    let mut prefs = vec![vec![]; clusters.len()];
+    let mut matched = vec![None; clusters.len()];
+    for (i, c) in clusters.iter().enumerate() {
+        if c.label != Caption {
+            continue;
         }
+        let graphic = |j: &usize| matches!(clusters[*j].label, Picture | Table | Index);
+        prefs[i].extend(
+            (0..i)
+                .rev()
+                .take_while(graphic)
+                .chain((i + 1..clusters.len()).take_while(graphic)),
+        );
+        let a = c.rect;
+        let gap = |j: usize| {
+            let b = clusters[j].rect;
+            (a[0] - b[2])
+                .max(b[0] - a[2])
+                .max(0.)
+                .hypot((a[1] - b[3]).max(b[1] - a[3]).max(0.))
+        };
+        prefs[i].sort_by(|&x, &y| gap(x).total_cmp(&gap(y)));
+        reading::assign(i, &prefs, &mut matched);
     }
-    flush(&mut columns, &mut out);
-    out
+    matched
 }
-fn flush(cols: &mut [Vec<Item>; 2], out: &mut Vec<Block>) {
-    let mut items = std::mem::take(&mut cols[0]);
-    let n = items.len();
-    items.append(&mut cols[1]);
-    if n < 2 || items.len() - n < 2 {
-        items.sort_by_key(|i| ((i.rect[1] / 6.).round() as i32, i.rect[0] as i32));
-    }
-    out.extend(items.into_iter().flat_map(|i| i.blocks));
-}
-fn table(c: &Canvas, r: &Cluster, base: f32) -> Vec<Block> {
+
+fn geometric(c: &Canvas, rect: Rect) -> (Vec<Part>, Vec<Placed>) {
     let mut parts: Vec<_> = c
         .page
         .cells
         .iter()
-        .filter(|p| !p.text.trim().is_empty() && figures::inside(r.rect, p.bbox))
+        .filter(|p| !p.text.trim().is_empty() && figures::inside(rect, p.bbox))
         .map(Part::from)
         .collect();
     let mut placed = vec![];
-    let [x, y, u, v] = r.rect;
+    let [x, y, u, v] = rect;
     let rules = c
         .rules
         .iter()
@@ -83,6 +80,106 @@ fn table(c: &Canvas, r: &Cluster, base: f32) -> Vec<Block> {
         .filter(|&b| figures::inside([x - 5., y - 5., u + 5., v + 5.], b))
         .collect::<Vec<_>>();
     grids(&mut parts, &rules, &mut placed);
+    (parts, placed)
+}
+
+fn match_cells(page: &Page, rect: Rect, pred: tableformer::Cells) -> Option<Vec<Vec<String>>> {
+    let mut cells = vec![vec![]; pred.boxes.len()];
+    let mut count = 0;
+    let mut weak = 0;
+    for token in page
+        .cells
+        .iter()
+        .filter(|c| !c.text.trim().is_empty() && figures::inside(rect, c.bbox))
+    {
+        let [x, y, u, v] = token.bbox;
+        let mut best = None;
+        for (i, &b) in pred.boxes.iter().enumerate() {
+            let coverage = post::coverage(token.bbox, b);
+            let dx = (b[0] - u).max(x - b[2]).max(0.);
+            let dy = (b[1] - v).max(y - b[3]).max(0.);
+            let gap = dx.hypot(dy);
+            let score = coverage - gap;
+            if best.is_none_or(|(_, s, _)| score > s) {
+                best = Some((i, score, coverage))
+            }
+        }
+        let (i, score, coverage) = best?;
+        if score < -token.size.max(3.) {
+            return None;
+        }
+        if coverage < 0.05 {
+            weak += 1
+        }
+        cells[i].push(Part::from(token));
+        count += 1;
+    }
+    if count == 0
+        || weak * 5 > count
+        || cells.iter().filter(|c| !c.is_empty()).count() * 4 < cells.len()
+    {
+        return None;
+    }
+    // Reassemble split runs once, before expanding the OTSL span IDs.
+    let labels = cells
+        .into_iter()
+        .map(|parts| {
+            let mut s = String::new();
+            for row in lines(parts) {
+                join(&mut s, &flatten(&row).t)
+            }
+            s
+        })
+        .collect::<Vec<_>>();
+    let mut grid = vec![];
+    for row in pred.ids {
+        let r = row
+            .into_iter()
+            .map(|i| labels[i].clone())
+            .collect::<Vec<_>>();
+        if r.iter().any(|s| !s.is_empty()) {
+            grid.push(r)
+        }
+    }
+    (grid.len() >= 2).then_some(grid)
+}
+
+pub(crate) fn prepare(c: &mut Canvas, pdf: &RenderPdf) {
+    let scale = 1024. / c.page.height;
+    let mut image = None;
+    for r in c.detected.iter().filter(|r| post::LABELS[r.label] == Table) {
+        let rect = r.rect;
+        if c.tables.iter().any(|(b, _)| post::coverage(rect, *b) > 0.9) {
+            continue;
+        }
+        let (parts, placed) = geometric(c, rect);
+        // A complete ruled grid is both cheaper and more reliable than
+        // decoding a second grid. Reserve ML for unresolved table regions.
+        if !placed.is_empty() || parts.len() < 4 {
+            continue;
+        }
+        let Ok(img) = image.get_or_insert_with(|| raster(pdf, c.page.number.unwrap(), scale))
+        else {
+            break;
+        };
+        if let Some(pred) = tableformer::recognize(img, scale, rect)
+            && let Some(grid) = match_cells(&c.page, rect, pred)
+        {
+            c.tables.push((rect, grid))
+        }
+    }
+}
+fn table(c: &Canvas, r: &Cluster, base: f32) -> Vec<Block> {
+    let (parts, mut placed) = geometric(c, r.rect);
+    if placed.is_empty()
+        && let Some((_, g)) = c
+            .tables
+            .iter()
+            .find(|(b, _)| post::coverage(r.rect, *b) > 0.95 && post::coverage(*b, r.rect) > 0.95)
+    {
+        return vec![Block::Table(g.clone())];
+    }
+    placed.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut groups = vec![];
     let rows = lines(parts)
         .into_iter()
@@ -98,8 +195,16 @@ fn table(c: &Canvas, r: &Cluster, base: f32) -> Vec<Block> {
             .collect();
         return vec![Block::Table(grid)];
     }
-    flow(rows, base, &mut groups);
-    groups.extend(placed.into_iter().map(|p| p.1));
+    let mut rows = rows.into_iter().peekable();
+    for (y, b) in placed {
+        let mut band = vec![];
+        while let Some(row) = rows.next_if(|r| r[0].y < y) {
+            band.push(row)
+        }
+        flow(band, base, &mut groups);
+        groups.push(b);
+    }
+    flow(rows.collect(), base, &mut groups);
     groups
 }
 
@@ -143,30 +248,11 @@ pub(super) fn assemble(d: &mut Document, c: &mut Canvas, pdf: &RenderPdf, base: 
     {
         return false;
     }
-    let mut assigned = (0..clusters.len()).map(|_| Vec::new()).collect::<Vec<_>>();
+    arrange(&mut clusters, page, &c.rules);
+    let matched = captions(&clusters);
     let mut skip = vec![false; clusters.len()];
-    for (i, r) in clusters.iter().enumerate() {
-        if r.label != Caption {
-            continue;
-        }
-        let t = text(page, r);
-        let table = t.starts_with("Table ");
-        let fig = t.starts_with("Figure ") || t.starts_with("Fig. ");
-        if let Some((j, _)) = clusters
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| match p.label {
-                Picture => !table,
-                Table | Index => !fig,
-                _ => false,
-            })
-            .map(|(j, p)| (j, distance(r.rect, p.rect)))
-            .filter(|a| a.1 < 55.)
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-        {
-            assigned[j].push(Block::Caption(t));
-            skip[i] = true;
-        }
+    for &i in matched.iter().flatten() {
+        skip[i] = true
     }
     let mut image = None;
     let mut items = vec![];
@@ -174,7 +260,10 @@ pub(super) fn assemble(d: &mut Document, c: &mut Canvas, pdf: &RenderPdf, base: 
         if skip[i] || matches!(r.label, Header | Footer) {
             continue;
         }
-        let mut blocks = std::mem::take(&mut assigned[i]);
+        let mut blocks = vec![];
+        if let Some(j) = matched[i] {
+            blocks.push(Block::Caption(text(page, &clusters[j])))
+        }
         match r.label {
             Picture => {
                 let img = match image.get_or_insert_with(|| raster(pdf, page.number.unwrap(), 2.)) {
@@ -228,22 +317,16 @@ pub(super) fn assemble(d: &mut Document, c: &mut Canvas, pdf: &RenderPdf, base: 
                 })
             }
         }
-        items.push(Item {
-            rect: r.rect,
-            blocks,
-        });
+        items.extend(blocks);
     }
     for (rect, b) in c.pics.drain(..) {
         if !clusters
             .iter()
             .any(|p| p.label == Picture && figures::inside(p.rect, rect))
         {
-            items.push(Item {
-                rect,
-                blocks: vec![b],
-            });
+            items.push(b);
         }
     }
-    c.page.blocks = ordered(items, page.width);
+    c.page.blocks = items;
     true
 }

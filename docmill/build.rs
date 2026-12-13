@@ -1,33 +1,51 @@
 fn main() {
     println!("cargo:rerun-if-env-changed=DOCMILL_MODELS");
-    if std::env::var_os("CARGO_FEATURE_FULL").is_some() {
-        let file = std::path::PathBuf::from(
+    #[cfg(feature = "full")]
+    {
+        use sha2::{Digest, Sha256};
+        let root = std::path::PathBuf::from(
             std::env::var_os("DOCMILL_MODELS")
                 .expect("full requires DOCMILL_MODELS pointing to the offline model directory"),
-        )
-        .join("heron/model.safetensors");
-        assert!(
-            file.is_file(),
-            "full requires {} under DOCMILL_MODELS",
-            file.display()
         );
-        #[cfg(feature = "full")]
-        {
-            use sha2::{Digest, Sha256};
-            let bytes = std::fs::read(&file).expect("read Heron model");
+        println!("cargo:rerun-if-env-changed=DOCMILL_TABLEFORMER");
+        let variant = std::env::var("DOCMILL_TABLEFORMER").unwrap_or_else(|_| "fast".into());
+        let digest = match variant.as_str() {
+            "fast" => "3119563aab5a7c96fda4d621119b63fd8806272b86c30936d15507616422f718",
+            "accurate" => "2a7d6c924b3cd12fb99a09280ca9c33a89c5d60b93253617d2e088c1a40374d9",
+            _ => panic!("DOCMILL_TABLEFORMER must be fast or accurate"),
+        };
+        println!("cargo:rustc-env=TF_VARIANT={variant}");
+        for (key, path, expected) in [
+            (
+                "HERON",
+                "heron/model.safetensors".into(),
+                "00333a43451945aaf89db8ca9c0a17e75d1537c17db60fdb91aa95f4c7929e0c",
+            ),
+            (
+                "TF",
+                format!("tableformer/{variant}/tableformer_{variant}.safetensors"),
+                digest,
+            ),
+        ] {
+            let file = root.join(path);
+            assert!(
+                file.is_file(),
+                "full requires {} under DOCMILL_MODELS",
+                file.display()
+            );
             assert_eq!(
-                Sha256::digest(bytes)
+                Sha256::digest(std::fs::read(&file).unwrap())
                     .iter()
                     .map(|b| format!("{b:02x}"))
                     .collect::<String>(),
-                "00333a43451945aaf89db8ca9c0a17e75d1537c17db60fdb91aa95f4c7929e0c",
-                "unexpected Heron checkpoint under DOCMILL_MODELS"
+                expected,
+                "unexpected {key} checkpoint"
+            );
+            println!("cargo:rerun-if-changed={}", file.display());
+            println!(
+                "cargo:rustc-env={key}_WEIGHTS={}",
+                file.canonicalize().unwrap().display()
             );
         }
-        println!("cargo:rerun-if-changed={}", file.display());
-        println!(
-            "cargo:rustc-env=HERON_WEIGHTS={}",
-            file.canonicalize().unwrap().display()
-        );
     }
 }

@@ -1,4 +1,7 @@
+mod reading;
 use super::*;
+#[cfg(feature = "full")]
+pub(super) use learned::prepare;
 #[derive(Clone)]
 struct Part {
     x: f32,

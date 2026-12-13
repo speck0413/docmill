@@ -8,6 +8,8 @@ mod heron;
 mod layout;
 #[cfg(feature = "full")]
 mod post;
+#[cfg(feature = "full")]
+mod tableformer;
 use font::Font;
 fn get<'a>(d: &'a Pdf, r: &'a Dict, k: &[u8]) -> Option<&'a Obj> {
     r.get_deref(k, d).ok()
@@ -98,6 +100,8 @@ struct Engine<'a> {
 struct Canvas {
     #[cfg(feature = "full")]
     detected: Vec<heron::Region>,
+    #[cfg(feature = "full")]
+    tables: Vec<([f32; 4], Vec<Vec<String>>)>,
     page: Page,
     rules: Vec<[f32; 4]>,
     pics: Vec<([f32; 4], Block)>,
