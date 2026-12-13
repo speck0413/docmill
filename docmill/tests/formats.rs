@@ -1,0 +1,45 @@
+use docmill::{Document, parse};
+fn read(kind: &str, s: &str) -> Document {
+    parse(kind, s.as_bytes()).unwrap()
+}
+#[test]
+fn csv_preserves_digits_and_quotes() {
+    let md = read("csv", "sep=;\r\nA;B\r\n0001;\"x;y|z\"\r\n").to_markdown();
+    assert!(md.contains("0001") && md.contains("x;y&#124;z") && md.contains("|----"));
+}
+#[test]
+fn html_semantics() {
+    let d = read(
+        "html",
+        "<nav>skip</nav><h1>A_B &amp; C</h1><p hidden>X</p><p><a href='x_y'><strong>Go</strong></a> <code>i_j</code></p><ul><li>outer<ul><li>inner</li></ul></li></ul><table><caption>Data</caption><tr><th rowspan=2>Id<th colspan=2>Groups<tr><th>A<th>B<tr><td>1<td>2<td>3</table>",
+    );
+    let m = d.to_markdown();
+    assert!(
+        m.starts_with(
+            "# A\\_B &amp; C\n\n[**Go**](x_y) `i_j`\n\n- outer\n    - inner\n\nData\n\n|   Id"
+        ),
+        "{m}"
+    );
+    assert!(m.contains("Groups - B") && !m.contains("Id - Id"));
+}
+#[test]
+fn markdown_structure() {
+    let m = read(
+        "md",
+        "Intro\n\n## Top\n\n2. step\n\n```rs\nx_y\n```\n\n|a|b|\n|---|---|\n|1|2|",
+    )
+    .to_markdown();
+    assert!(
+        m.starts_with("Intro\n\n## Top\n\n2. step\n\n```rs\nx_y\n```\n\n|   a"),
+        "{m}"
+    );
+}
+#[test]
+fn asset() {
+    let d = read(
+        "html",
+        "<figure><img src='data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='><figcaption>Tiny</figcaption></figure>",
+    );
+    assert!(d.assets[0].png.starts_with(b"\x89PNG"));
+    assert!(d.to_markdown().starts_with("Tiny\n\n![Image]("));
+}

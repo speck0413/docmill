@@ -302,6 +302,7 @@ dependencies = [
  "anyhow",
  "base64",
  "csv",
+ "ego-tree",
  "encoding_rs",
  "image",
  "lopdf",
