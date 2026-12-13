@@ -1,4 +1,5 @@
 //! Match numbered captions to painted frames or the band of graphics above them.
+pub(super) mod drawings;
 use super::*;
 type Rect = [f32; 4];
 pub(super) fn inside([l, t, r, b]: Rect, [x, y, u, v]: Rect) -> bool {
@@ -272,6 +273,13 @@ pub(super) fn extract(
             c.regions = vec![panel];
         }
     }
+    regions.extend(
+        drawings::find(c)
+            .into_iter()
+            .filter(|(_, r)| !c.regions.iter().any(|&p| inside(p, *r) || inside(*r, p)))
+            .map(|(i, r)| (i.map(|i| &c.page.cells[i]), r)),
+    );
+    c.regions = regions.iter().map(|(_, r)| *r).collect();
     regions.extend(uncaptioned(c).into_iter().map(|r| (None, r)));
     c.regions.clear();
     for (cap, r) in regions {

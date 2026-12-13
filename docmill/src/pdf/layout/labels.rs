@@ -17,7 +17,11 @@ fn horizontally_joined(row: Vec<Part>) -> Vec<Part> {
                 && (p.t.len() > 2 || a.t.len() > 2)
                 && (a.t.chars().any(char::is_lowercase)
                     || p.t.chars().any(char::is_lowercase)
-                    || a.bold && p.bold);
+                    || a.bold && p.bold
+                    || gap < 0.26
+                        && a.t.len() >= 4
+                        && p.t.len() >= 2
+                        && a.t.chars().all(char::is_uppercase));
             if gap >= -0.35 && (gap < 0.14 || a.script(&p) || legend || phrase) {
                 a.add(&p);
                 continue;
@@ -35,7 +39,16 @@ fn continuation(a: &Part, b: &Part) -> bool {
     }
     let centered = (a.x + a.end - b.x - b.end).abs() < a.size * 0.78;
     let aligned = (a.x - b.x).abs() < a.size * 0.32;
-    if a.t.ends_with('_') && (aligned || (a.end - b.end).abs() < a.size * 0.3) {
+    if (a.t.ends_with('_') || a.t.ends_with('/'))
+        && (aligned || (a.end - b.end).abs() < a.size * 0.3)
+    {
+        return true;
+    }
+    if centered
+        && (b.t == "TYP" && a.t.parse::<f32>().is_ok()
+            || a.t.contains(' ') && b.t.len() >= 4 && b.t.chars().all(char::is_uppercase)
+            || b.t.starts_with("A/") && a.t.chars().all(|c| c.is_uppercase() && !c.is_ascii()))
+    {
         return true;
     }
     // Wrap annotations within their own column, but never join a stack of
@@ -49,6 +62,54 @@ fn continuation(a: &Part, b: &Part) -> bool {
             && a.t.split_whitespace().next().is_some_and(|s| s.len() <= 3)
             && b.t.len() > 25
             && b.t.split_whitespace().next().is_some_and(|s| s.len() <= 3))
+}
+
+// Multiple devices under one caption often have a supply and a return
+// at the same horizontal position in each panel. Split only at a whitespace
+// gutter near each midpoint so all of a device's pins stay together.
+fn device_panels(rows: &[Vec<Part>]) -> Option<Vec<f32>> {
+    let top = rows.first()?;
+    let bottom = rows.last()?;
+    let repeated = |v: &[Part]| {
+        v[0].t.len() > 1
+            && v[0].t.chars().any(char::is_alphabetic)
+            && v.iter().all(|p| p.t == v[0].t)
+    };
+    if !(2..=6).contains(&top.len())
+        || bottom.len() != top.len()
+        || rows.len() < 5
+        || !repeated(top)
+        || !repeated(bottom)
+        || top
+            .iter()
+            .zip(bottom)
+            .any(|(a, b)| (a.x + a.end - b.x - b.end).abs() > a.size * 2.)
+    {
+        return None;
+    }
+    let mut spans = rows
+        .iter()
+        .flatten()
+        .map(|p| (p.x, p.end))
+        .collect::<Vec<_>>();
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut gaps = Vec::new();
+    let mut right = spans[0].1;
+    for (l, r) in spans {
+        if l - right > top[0].size * 0.25 {
+            gaps.push((right + l) / 2.);
+        }
+        right = right.max(r);
+    }
+    top.windows(2)
+        .map(|w| {
+            let x = (w[0].x + w[0].end + w[1].x + w[1].end) / 4.;
+            gaps.iter()
+                .copied()
+                .filter(|g| (g - x).abs() < (w[1].x - w[0].x) * 0.18)
+                .min_by(|a, b| (a - x).abs().total_cmp(&(b - x).abs()))
+        })
+        .collect()
 }
 
 pub(crate) fn figure_labels(page: &Page, rect: Rect) -> Vec<Vec<(String, Rect)>> {
@@ -70,17 +131,17 @@ pub(crate) fn figure_labels(page: &Page, rect: Rect) -> Vec<Vec<(String, Rect)>>
         .collect();
     let mut rows: Vec<Vec<Part>> = Vec::new();
     for row in lines(parts) {
-        let mut current = Vec::new();
+        let mut current: Vec<Part> = Vec::new();
         for mut p in horizontally_joined(row) {
             p.t = sanitize(&p.t);
             if p.t.is_empty() {
                 continue;
             }
-            if let Some(prev) = rows
+            if let Some(prev) = current
                 .iter_mut()
                 .rev()
-                .take(5)
-                .flatten()
+                .take(8)
+                .chain(rows.iter_mut().rev().take(5).flatten())
                 .find(|a| continuation(a, &p))
             {
                 if prev.t.ends_with('_') {
@@ -98,6 +159,13 @@ pub(crate) fn figure_labels(page: &Page, rect: Rect) -> Vec<Vec<(String, Rect)>>
         if !current.is_empty() {
             rows.push(current)
         }
+    }
+    if let Some(cuts) = device_panels(&rows) {
+        let mut panels = vec![Vec::new(); cuts.len() + 1];
+        for p in rows.into_iter().flatten() {
+            panels[cuts.partition_point(|&cut| cut < p.x)].push(p);
+        }
+        rows = panels;
     }
     rows.into_iter()
         .map(|row| {

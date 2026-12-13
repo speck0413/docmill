@@ -237,6 +237,25 @@ pub(super) fn assemble(d: &mut Document, c: &mut Canvas, pdf: &RenderPdf, base: 
             }
         }
     }
+    // Printed outlines and panel titles give more precise edges than a
+    // raster prediction, particularly next to footnotes and ruled grids.
+    for (cap, rect) in figures::drawings::find(c) {
+        visible.retain(|r| {
+            !matches!(post::LABELS[r.label], Picture | Table)
+                || post::coverage(r.rect, rect) < 0.7 && post::coverage(rect, r.rect) < 0.7
+        });
+        let region = |label, rect| heron::Region {
+            label: post::LABELS.iter().position(|&l| l == label).unwrap(),
+            score: 1.,
+            rect,
+        };
+        visible.push(region(Picture, rect));
+        if let Some(i) = cap {
+            let b = page.cells[i].bbox;
+            visible.retain(|r| post::coverage(r.rect, b) < 0.7);
+            visible.push(region(Caption, b));
+        }
+    }
     let mut clusters = post::process(page, &visible);
     // Recover edge labels whose centres lie inside a detected picture
     // but whose estimated em boxes extend just beyond the crop.

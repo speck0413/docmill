@@ -54,11 +54,47 @@ pub(in crate::pdf) fn title(page: &Page, start: &Cell, picture_top: f32) -> (Str
     (title, rect)
 }
 
+pub(super) fn note(t: &str) -> bool {
+    t.strip_prefix('(')
+        .and_then(|s| s.split_once(')'))
+        .is_some_and(|(n, _)| n.parse::<u16>().is_ok())
+}
+
 // Printed number + italic title above a graphic, common with document
 // templates that give the number its own heading style.
 pub(super) fn combine(page: &mut Page) {
     let mut i = 0;
     while i + 1 < page.blocks.len() {
+        let (a, b) = (page.bounds[i], page.bounds[i + 1]);
+        if let Block::Heading(_, title) = &page.blocks[i]
+            && matches!(page.blocks[i + 1], Block::Table(_))
+            && (a[0] + a[2] - b[0] - b[2]).abs() < 8.
+            && (b[1] - a[3]).abs() < 6.
+            && !title.starts_with(|c: char| c.is_ascii_digit())
+        {
+            page.blocks[i] = Block::Caption(title.clone());
+        }
+        if let Block::Text(t) | Block::List { text: t, .. } = &page.blocks[i + 1]
+            && matches!(page.blocks[i], Block::Table(_) | Block::Footnote(_))
+            && note(t)
+            && (a[0] - b[0]).abs() < 4.
+            && (a[3] - b[1]).abs() < 14.
+        {
+            page.blocks[i + 1] = Block::Footnote(t.clone());
+        }
+        if let Block::Footnote(body) = &page.blocks[i]
+            && let Block::Text(t) = &page.blocks[i + 1]
+            && (b[1] - a[1]).abs() < 1.
+            && (-1.0..15.0).contains(&(b[0] - a[2]))
+        {
+            let mut s = body.clone();
+            join(&mut s, t);
+            page.blocks[i] = Block::Footnote(s);
+            page.bounds[i] = figures::union(a, b);
+            page.blocks.remove(i + 1);
+            page.bounds.remove(i + 1);
+            continue;
+        }
         if let Block::Heading(_, t) | Block::Text(t) | Block::Caption(t) = &page.blocks[i]
             && numbered(t)
         {

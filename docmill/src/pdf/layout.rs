@@ -60,8 +60,10 @@ impl Part {
         }
         self.top = self.top.min(b.top);
         self.bottom = self.bottom.max(b.bottom);
-        self.bold &= b.bold;
-        self.mono &= b.mono;
+        if !self.script(b) {
+            self.bold &= b.bold;
+            self.mono &= b.mono;
+        }
 
         self.t += &b.t;
         self.end = self.end.max(b.end);
@@ -691,7 +693,13 @@ fn flow(rows: Vec<Vec<Part>>, base: f32, out: &mut Vec<Block>, bounds: &mut Vec<
             p.y > q.y
                 && p.y - q.y < q.size.max(p.size) * 1.65
                 && (p.size - q.size).abs() < 1.
-                && (p.x - q.x).abs() < base * 2.5
+                && (p.x - q.x).abs()
+                    < base
+                        * if matches!(out.last(), Some(Block::Footnote(_))) {
+                            3.
+                        } else {
+                            2.5
+                        }
         });
         let t = p.t.clone();
         let old = out.len();
@@ -723,7 +731,14 @@ fn flow(rows: Vec<Vec<Part>>, base: f32, out: &mut Vec<Block>, bounds: &mut Vec<
                 marker: m.into(),
                 text: v.into(),
             })
-        } else if near && let Some(Block::Text(s) | Block::List { text: s, .. }) = out.last_mut() {
+        } else if captions::note(&t)
+            && matches!(out.last(), Some(Block::Table(_) | Block::Footnote(_)))
+        {
+            out.push(Block::Footnote(t))
+        } else if near
+            && let Some(Block::Text(s) | Block::Footnote(s) | Block::List { text: s, .. }) =
+                out.last_mut()
+        {
             join(s, &t)
         } else {
             out.push(Block::Text(t))
@@ -737,6 +752,129 @@ fn flow(rows: Vec<Vec<Part>>, base: f32, out: &mut Vec<Block>, bounds: &mut Vec<
             bounds.push(rect)
         }
         prev = Some(p)
+    }
+}
+// Where two section headings start on a common baseline, a figure or
+// table in one column must not interrupt the other column. Establish the
+// column boundaries before compacting text runs onto lines.
+fn columns(page: &mut Page, parts: Vec<Part>, placed: Vec<Placed>, rules: &[[f32; 4]], base: f32) {
+    let w = page.width;
+    let mid = w / 2.;
+    let titles = parts
+        .iter()
+        .filter(|p| p.bold && p.size > base * 1.05 && p.t.len() >= 5 && p.y < page.height * 0.4)
+        .take(32)
+        .collect::<Vec<_>>();
+    let start = titles
+        .iter()
+        .filter(|p| {
+            p.x < w * 0.25
+                && p.end < mid
+                && titles.iter().any(|q| {
+                    q.x > mid
+                        && q.x < w * 0.6
+                        && (p.y - q.y).abs() < 1.
+                        && (p.size - q.size).abs() < 1.
+                })
+        })
+        .map(|p| p.top - 1.)
+        .min_by(f32::total_cmp);
+    if let Some(start) = start {
+        let end = parts
+            .iter()
+            .filter(|p| p.top > start && p.x < mid && p.end > mid)
+            .map(|p| p.top)
+            .chain(
+                placed
+                    .iter()
+                    .filter(|(_, _, b)| b[1] > start && b[0] < mid && b[2] > mid)
+                    .map(|(_, _, b)| b[1]),
+            )
+            .fold(page.height, f32::min);
+        let column = |x: f32, y: f32| {
+            if y < start {
+                0
+            } else if y >= end {
+                3
+            } else if x < mid {
+                1
+            } else {
+                2
+            }
+        };
+        if end - start > page.height * 0.2
+            && [1, 2].into_iter().all(|i| {
+                parts
+                    .iter()
+                    .filter(|p| column(p.x, p.y) == i && p.t.len() >= 4)
+                    .take(8)
+                    .count()
+                    == 8
+            })
+        {
+            let mut segments: [(Vec<Part>, Vec<Placed>); 4] = Default::default();
+            for p in parts {
+                segments[column(p.x, p.y)].0.push(p)
+            }
+            for item in placed {
+                segments[column(item.2[0], item.2[1])].1.push(item)
+            }
+            for (text, art) in segments {
+                banded(page, text, art, rules, base)
+            }
+            return;
+        }
+    }
+    banded(page, parts, placed, rules, base)
+}
+fn banded(
+    page: &mut Page,
+    parts: Vec<Part>,
+    mut placed: Vec<Placed>,
+    rules: &[[f32; 4]],
+    base: f32,
+) {
+    placed.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut rows = lines(parts).into_iter().map(|r| compact(&r)).peekable();
+    for (y, b, rect) in placed {
+        let mut band = vec![];
+        while let Some(r) = rows.next_if(|r| r[0].y < y) {
+            band.push(r)
+        }
+        flow(
+            order(band, page.width, page.height, rules),
+            base,
+            &mut page.blocks,
+            &mut page.bounds,
+        );
+        page.bounds.push(rect);
+        page.blocks.push(b)
+    }
+    flow(
+        order(rows.collect(), page.width, page.height, rules),
+        base,
+        &mut page.blocks,
+        &mut page.bounds,
+    );
+}
+
+// Derive list nesting from the actual marker positions. A new text
+// block, heading, or table resets the stack.
+fn indents(page: &mut Page) {
+    let mut stack: Vec<f32> = vec![];
+    for (block, b) in page.blocks.iter_mut().zip(&page.bounds) {
+        if let Block::List { depth, .. } = block {
+            let x = b[0];
+            while stack.len() > 1 && stack.last().is_some_and(|&l| x < l - 5.) {
+                stack.pop();
+            }
+            if stack.last().is_none_or(|&l| x > l + 7.) && stack.len() < 10 {
+                stack.push(x)
+            }
+            *depth = stack.len() - 1;
+        } else {
+            stack.clear()
+        }
     }
 }
 pub(super) fn assemble(d: &mut Document, cs: Vec<Canvas>, pdf: Option<&RenderPdf>) {
@@ -810,32 +948,12 @@ pub(super) fn assemble(d: &mut Document, cs: Vec<Canvas>, pdf: Option<&RenderPdf
             .map(Part::from)
             .collect();
         grids(&mut parts, &c.rules, &mut placed);
-        placed.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut rows = lines(parts).into_iter().map(|r| compact(&r)).peekable();
-        for (y, b, rect) in placed {
-            let mut band = vec![];
-            while let Some(r) = rows.next_if(|r| r[0].y < y) {
-                band.push(r)
-            }
-            flow(
-                order(band, page.width, page.height, &c.rules),
-                base,
-                &mut page.blocks,
-                &mut page.bounds,
-            );
-            page.bounds.push(rect);
-            page.blocks.push(b)
-        }
-        flow(
-            order(rows.collect(), page.width, page.height, &c.rules),
-            base,
-            &mut page.blocks,
-            &mut page.bounds,
-        );
+        columns(&mut page, parts, placed, &c.rules, base);
         d.pages.push(page)
     }
     for page in &mut d.pages {
         captions::combine(page);
+        indents(page);
     }
     continuations::carry_headers(&mut d.pages);
     compact_assets(d);

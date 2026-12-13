@@ -45,12 +45,34 @@ fn raised_digits(
     normal.then_some(raised)
 }
 
+// The standard Symbol font has its own built-in encoding. A producer
+// can omit both /ToUnicode and /Encoding for these non-Latin glyphs.
+fn symbol(byte: u8) -> Option<char> {
+    match byte {
+        b'A'..=b'Z' => "ΑΒΧΔΕΦΓΗΙϑΚΛΜΝΟΠΘΡΣΤΥςΩΞΨΖ"
+            .chars()
+            .nth((byte - b'A') as usize),
+        b'a'..=b'z' => "αβχδεφγηιϕκλμνοπθρστυϖωξψζ"
+            .chars()
+            .nth((byte - b'a') as usize),
+        b'-' => Some('−'),
+        0xb1 => Some('±'),
+        0xb4 => Some('×'),
+        0xb8 => Some('÷'),
+        0xa3 => Some('≤'),
+        0xb3 => Some('≥'),
+        0xb9 => Some('≠'),
+        0xa5 => Some('∞'),
+        _ => None,
+    }
+}
 pub(super) struct Font<'a> {
     pub name: String,
     cmap: Option<CMap>,
     raised: HashSet<u32>,
     base: Option<Encoding<'a>>,
     cid: bool,
+    symbolic: bool,
     widths: HashMap<u32, f32>,
     default: f32,
 }
@@ -111,6 +133,22 @@ impl<'a> Font<'a> {
             .and_then(|m| raised_digits(doc, metrics, m, &widths))
             .unwrap_or_default();
         Self {
+            // Subset fonts sometimes give Symbol letters numeric /cNN
+            // glyph names, with WinAnsi as a placeholder base encoding.
+            symbolic: name.rsplit('+').next() == Some("Symbol")
+                && !f.has(b"ToUnicode")
+                && (!f.has(b"Encoding")
+                    || get(doc, f, b"Encoding")
+                        .and_then(|o| o.as_dict().ok())
+                        .and_then(|enc| array(doc, enc, b"Differences"))
+                        .is_some_and(|diff| {
+                            diff.iter().all(|v| {
+                                v.as_i64().is_ok()
+                                    || v.as_name().is_ok_and(|s| {
+                                        s.starts_with(b"c") && s[1..].iter().all(u8::is_ascii_digit)
+                                    })
+                            })
+                        })),
             name,
             raised,
             cmap,
@@ -150,6 +188,11 @@ impl<'a> Font<'a> {
         let bytes = &b[..n];
         let id = bytes.iter().fold(0u32, |v, x| (v << 8) + u32::from(*x));
         let s = mapped
+            .or_else(|| {
+                self.symbolic
+                    .then(|| symbol(bytes[0]))?
+                    .map(|c| c.to_string())
+            })
             .or_else(|| {
                 self.base
                     .as_ref()?

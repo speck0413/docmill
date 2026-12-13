@@ -220,6 +220,10 @@ fn waveform_bits_and_inline_code_stay_with_the_right_figure() {
             }
         }
     }
+    assert!(
+        a.labels(435, "Figure 74.")
+            .contains(&"STOP bit enabled triggers STOP condition on bus")
+    );
     assert!(a.labels(567, "Figure 157.").contains(&"ssi_oe_n[N:0]"));
 }
 
@@ -261,13 +265,30 @@ fn schematics_are_separate_from_feature_lists_and_footnotes() {
                 .iter()
                 .any(|s| s.contains("more information") || s.contains("for details"))
         );
+        assert!(
+            d.items(1, "tables")
+                .iter()
+                .all(|t| !d.caption(t).is_empty())
+        );
         if std::ptr::eq(d, a) {
+            assert_eq!(labels.iter().filter(|l| **l == "VDD").count(), 3);
+            assert_eq!(labels.iter().filter(|l| **l == "ALERT/RDY").count(), 2);
+            assert!(m.contains("See the Device Comparison Table for details."));
             assert_eq!(labels.iter().filter(|s| s.contains("I2C")).count(), 3);
-            for part in ["ADS1113", "ADS1114", "ADS1115"] {
-                assert!(labels.contains(&part));
+            let mut panels = labels.split_inclusive(|l| *l == "GND");
+            for (i, part) in ["ADS1113", "ADS1114", "ADS1115"].into_iter().enumerate() {
+                let panel = panels.next().unwrap();
+                assert!(panel.contains(&part), "{panel:?}");
+                assert_eq!(
+                    panel.iter().filter(|s| s.starts_with("AIN")).count(),
+                    if i == 2 { 4 } else { 2 }
+                );
+                assert_eq!(panel.contains(&"PGA"), i >= 1);
+                assert_eq!(panel.contains(&"MUX"), i == 2);
             }
         } else if std::ptr::eq(d, t) {
             assert!(labels.iter().any(|s| s.contains("5kΩ")));
+            assert!(labels.iter().any(|s| s.contains("ΔΣ")));
             assert!(labels.iter().any(|s| s.contains("Temperature")));
             assert_eq!(
                 d.items(1, "pictures")
@@ -338,6 +359,8 @@ fn drawing_is_not_a_grid() {
         .into_iter()
         .flat_map(|pic| p.picture_text(pic))
         .collect::<Vec<_>>();
+    assert!(labels.contains(&"BALL A1 CORNER"));
+    assert_eq!(labels.iter().filter(|l| **l == "0.4 TYP").count(), 2);
     for dim in ["D:", "E:"] {
         assert!(
             labels
