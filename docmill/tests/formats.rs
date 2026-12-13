@@ -64,3 +64,41 @@ fn local_image_output() {
     assert!(p.parent().unwrap().join(&doc.assets[0].path).exists());
     std::fs::remove_dir_all(dir).unwrap()
 }
+
+#[test]
+fn markdown_heading_runs_and_code_indent() {
+    let d = read(
+        "md",
+        "# One **two** and [three](a_b)\n\n```python\n    x = 1\n```",
+    );
+    assert_eq!(
+        d.to_markdown(),
+        "# One **two** and [three](a_b)\n\n```python\n    x = 1\n```"
+    );
+    assert_eq!(d.to_text(), "One two and three\n\n    x = 1");
+}
+#[test]
+fn blank_numeric_columns_and_ragged_csv() {
+    let d = read("csv", "ID,Nom,Max\n0001,,3.003\n0002\n");
+    assert_eq!(
+        d.to_markdown(),
+        "|   ID | Nom   |   Max |\n|------|-------|-------|\n| 0001 |       | 3.003 |\n| 0002 |       |       |"
+    );
+    let d = read("csv", "");
+    assert_eq!(d.to_markdown(), "");
+    assert_eq!(
+        d.model(docmill::ImageMode::Placeholder).0["tables"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+}
+#[test]
+fn furniture_retained_in_json() {
+    let doc = read("html", "<p>Banner</p><h1>Article</h1><p>Here</p>");
+    assert_eq!(doc.to_markdown(), "# Article\n\nHere");
+    let m = doc.model(docmill::ImageMode::Placeholder);
+    assert_eq!(m.0["texts"][0]["content_layer"], "furniture");
+    assert_eq!(m.0["texts"][0]["text"], "Banner");
+}

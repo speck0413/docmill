@@ -202,6 +202,7 @@ struct Walk<'a> {
     doc: &'a mut Document,
     path: Option<&'a Path>,
     blocks: Vec<Block>,
+    markdown: bool,
 }
 impl Walk<'_> {
     fn flush(&mut self, s: &mut Vec<Run>) {
@@ -216,10 +217,14 @@ impl Walk<'_> {
         }
         let tag = e.value().name();
         match tag {
-            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => self.blocks.push(Block::Heading(
-                (tag.as_bytes()[1] - 48) as usize,
-                words(&raw(e)),
-            )),
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+                let n = (tag.as_bytes()[1] - 48) as usize;
+                self.blocks.push(if self.markdown {
+                    Block::RichHeading(n, inline(e))
+                } else {
+                    Block::Heading(n, words(&raw(e)))
+                })
+            }
             "ol" | "ul" | "dl" => {
                 let mut n = e
                     .attr("start")
@@ -287,7 +292,18 @@ impl Walk<'_> {
                     .push(self.doc.picture(b.as_deref().unwrap_or_default()));
             }
             "pre" => {
-                let code = raw(e).trim().to_string();
+                let source = raw(e);
+                let code = if self.markdown {
+                    source
+                        .lines()
+                        .skip_while(|s| s.trim().is_empty())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                        .trim_end()
+                        .to_owned()
+                } else {
+                    source.trim().to_owned()
+                };
                 let lang = e
                     .child_elements()
                     .next()
@@ -363,6 +379,7 @@ pub fn read(d: &mut Document, source: &str, md: bool, path: Option<&Path>) -> Re
         doc: d,
         path,
         blocks: vec![],
+        markdown: md,
     };
     let body = dom.select(&select("body")).next().context("missing body")?;
     // Bound recursion even for adversarial markup.
@@ -375,16 +392,17 @@ pub fn read(d: &mut Document, source: &str, md: bool, path: Option<&Path>) -> Re
         anyhow::ensure!(depth < 200, "HTML nesting limit")
     }
     w.visit(body, 0)?;
-    if !md
-        && let Some(i) = w
-            .blocks
+    let furniture_prefix = if md {
+        0
+    } else {
+        w.blocks
             .iter()
             .position(|b| matches!(b, Block::Heading(..)))
-    {
-        w.blocks.drain(..i);
-    }
+            .unwrap_or(0)
+    };
     w.doc.pages.push(Page {
         blocks: w.blocks,
+        furniture_prefix,
         ..Default::default()
     });
     Ok(())

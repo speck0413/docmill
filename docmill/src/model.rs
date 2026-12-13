@@ -152,8 +152,23 @@ impl DoclingDocument {
         let mut lists: Vec<(String, String)> = vec![];
         let mut sections: Vec<(usize, String)> = vec![];
         let mut caption = None;
+        let mut starts = vec![];
+        if page.furniture_prefix > 0 {
+            for key in ["texts", "groups", "pictures", "tables"] {
+                starts.push((key, self.0[key].as_array().unwrap().len()))
+            }
+        }
         for (idx, b) in page.blocks.iter().enumerate() {
-            if let Block::Heading(level, _) = b {
+            if idx == page.furniture_prefix {
+                for (key, offset) in starts.drain(..) {
+                    for node in &mut self.0[key].as_array_mut().unwrap()[offset..] {
+                        node["content_layer"] = json!("furniture")
+                    }
+                }
+                lists.clear();
+            }
+
+            if let Block::Heading(level, _) | Block::RichHeading(level, _) = b {
                 while sections.last().is_some_and(|(l, _)| l >= level) {
                     sections.pop();
                 }
@@ -161,6 +176,23 @@ impl DoclingDocument {
             let mut parent = sections.last().map_or(&root, |s| &s.1).clone();
             let mut runs = None;
             let mut item = match b {
+                Block::RichHeading(level, r) => {
+                    let mut v = text_item(
+                        if *level == 1 {
+                            "title"
+                        } else {
+                            "section_header"
+                        },
+                        "",
+                    );
+                    if *level != 1 {
+                        v["level"] = json!(level.saturating_sub(1))
+                    }
+                    if !r.is_empty() {
+                        runs = Some(r)
+                    }
+                    v
+                }
                 Block::Heading(1, t) => text_item("title", t),
                 Block::Heading(n, t) => {
                     let mut v = text_item("section_header", t);
@@ -298,7 +330,7 @@ impl DoclingDocument {
             if let Some(list) = lists.last_mut() {
                 list.1 = path.clone()
             }
-            if let Block::Heading(n, _) = b
+            if let Block::Heading(n, _) | Block::RichHeading(n, _) = b
                 && doc.kind != "pptx"
                 && doc.kind != "pdf"
             {

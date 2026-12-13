@@ -406,15 +406,16 @@ fn compare_crops() -> anyhow::Result<()> {
     let Some(root) = std::env::var_os("DOCMILL_CORPUS") else {
         return Ok(());
     };
-    let path = std::path::PathBuf::from(root).join("docs/ti/tmp102/vA/tmp102.pdf");
+    let path = std::path::PathBuf::from(&root).join("docs/ti/tmp102/vA/tmp102.pdf");
     if !path.exists() {
         return Ok(());
     }
-    let reference = path.with_extension("docling.md");
+    let reference = std::path::Path::new(&root).join("../docling-raw/ti/tmp102/vA/tmp102.json");
     if !reference.is_file() {
         return Ok(());
     }
-    let reference = std::fs::read_to_string(reference)?;
+    let reference = crate::DoclingDocument(serde_json::from_slice(&std::fs::read(reference)?)?)
+        .anchored(crate::ImageMode::Placeholder);
     let pdf = std::fs::read(path)?;
     let doc = crate::parse("pdf", &pdf)?;
     let (mut accepted, mut exact, mut total) = (0, 0, 0);

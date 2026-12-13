@@ -129,6 +129,7 @@ impl<'a> Engine<'a> {
             t += &v;
             bytes = &bytes[n..]
         }
+        t.retain(|c| !c.is_control() || c.is_whitespace());
         let bbox = tr.rect(0., s.rise - s.size * 0.18, width, s.size);
         if !t.is_empty() && size > 0. && bbox.iter().all(|v| v.is_finite()) {
             if let Some(last) = c.page.cells.last_mut()

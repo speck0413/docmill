@@ -31,6 +31,7 @@ pub struct Page {
     pub width: f32,
     pub height: f32,
     pub cells: Vec<Cell>,
+    pub furniture_prefix: usize,
     pub bounds: Vec<[f32; 4]>,
     pub blocks: Vec<Block>,
     pub no_text: bool,
@@ -69,6 +70,7 @@ pub struct RichCell {
 #[derive(Debug)]
 pub enum Block {
     Inline(Vec<Run>),
+    RichHeading(usize, Vec<Run>),
     RichList(usize, String, Vec<Run>),
     Furniture(bool, String),
     RichTable(Vec<Vec<RichCell>>, usize),
