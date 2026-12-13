@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A body line at the top of a page is no longer dropped as a running head
+  when its words, set as separate runs, also occur at that height on
+  other pages. This also keeps contents entries on contents pages.
+
 ## 0.3.0
 
 All crates (docmill, docmill-cli, docmill-library, docmill-battery) now

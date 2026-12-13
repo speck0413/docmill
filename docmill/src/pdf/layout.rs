@@ -589,6 +589,62 @@ fn finish_page(d: &mut Document, mut page: Page, rules: &[[f32; 4]], strokes: &[
     d.pages.push(page);
 }
 
+fn ink(t: &str) -> usize {
+    t.chars().filter(|c| !c.is_whitespace()).count()
+}
+
+// Group the cells of the page margins into printed phrases: cells on one
+// line separated by less than about an em. Each phrase carries its height
+// bin and its text without digits or spaces, like a cell signature.
+fn phrases(page: &Page, edge: impl Fn(&Cell, f32) -> bool) -> Vec<(Vec<usize>, (i32, String))> {
+    let mut lines: Vec<Vec<usize>> = vec![];
+    let mut order: Vec<usize> = (0..page.cells.len())
+        .filter(|&i| edge(&page.cells[i], page.height) && ink(&page.cells[i].text) > 0)
+        .collect();
+    order.sort_by(|&a, &b| page.cells[a].bbox[1].total_cmp(&page.cells[b].bbox[1]));
+    for i in order {
+        let [_, t, _, b] = page.cells[i].bbox;
+        let line = lines.iter_mut().find(|l| {
+            let [_, lt, _, lb] = page.cells[l[0]].bbox;
+            let h = (b - t).min(lb - lt).max(0.1);
+            ((t + b) - (lt + lb)).abs() / 2. < h * 0.5
+        });
+        match line {
+            Some(l) => l.push(i),
+            None => lines.push(vec![i]),
+        }
+    }
+    let mut out = vec![];
+    for mut l in lines {
+        l.sort_by(|&a, &b| page.cells[a].bbox[0].total_cmp(&page.cells[b].bbox[0]));
+        let mut phrase: Vec<usize> = vec![];
+        let mut end = f32::NEG_INFINITY;
+        for i in l {
+            let c = &page.cells[i];
+            if !phrase.is_empty() && c.bbox[0] - end > c.size.max(1.) * 1.2 {
+                out.push(std::mem::take(&mut phrase));
+            }
+            end = end.max(c.bbox[2]);
+            phrase.push(i);
+        }
+        out.push(phrase);
+    }
+    out.into_iter()
+        .map(|p| {
+            let top = p
+                .iter()
+                .map(|&i| page.cells[i].bbox[1])
+                .fold(f32::INFINITY, f32::min);
+            let text = p
+                .iter()
+                .flat_map(|&i| page.cells[i].text.chars())
+                .filter(|c| !c.is_whitespace() && !c.is_ascii_digit())
+                .collect::<String>();
+            (p, ((top / page.height * 200.).round() as i32, text))
+        })
+        .collect()
+}
+
 pub(super) fn assemble(
     d: &mut Document,
     mut cs: Vec<Canvas>,
@@ -606,6 +662,8 @@ pub(super) fn assemble(
                 .collect::<String>(),
         )
     };
+    let edge = |cell: &Cell, height: f32| !(0.078..0.92).contains(&(cell.bbox[1] / height));
+    let mut repeated = HashMap::new();
     for c in &cs {
         let mut seen = std::collections::HashSet::new();
         for cell in &c.page.cells {
@@ -618,6 +676,11 @@ pub(super) fn assemble(
         for v in seen {
             *margins.entry(v).or_insert(0usize) += 1
         }
+        let seen: std::collections::HashSet<_> =
+            phrases(&c.page, edge).into_iter().map(|(_, s)| s).collect();
+        for v in seen {
+            *repeated.entry(v).or_insert(0usize) += 1
+        }
     }
     let base = sizes
         .into_iter()
@@ -627,12 +690,14 @@ pub(super) fn assemble(
     let count = cs.len();
     // A running chapter title can vary across the book. Near the outer
     // edge, repeated placement in a section is sufficient evidence.
+    let repeats =
+        |n: usize, y: f32| n >= 3 && (n * 5 > count || n >= 5 && !(0.06..0.94).contains(&y));
     let running = |cell: &Cell, height: f32| {
         let y = cell.bbox[1] / height;
         !(0.078..0.92).contains(&y)
             && margins
                 .get(&signature(cell, y))
-                .is_some_and(|&n| n >= 3 && (n * 5 > count || n >= 5 && !(0.06..0.94).contains(&y)))
+                .is_some_and(|&n| repeats(n, y))
     };
     // Keep the host callback on the caller's thread in source order. Bound
     // speculative work during parallel inference and stop between pages.
@@ -657,8 +722,40 @@ pub(super) fn assemble(
                 .map(|r| r[1])
                 .min_by(f32::total_cmp)
                 .unwrap_or(f32::INFINITY);
+            // Words repeated at the same height are running matter only
+            // when their printed phrase repeats too, or they make up most
+            // of it. Common words of a body line at the top or bottom of
+            // the text block stay in the body.
+            let mut quiet = std::collections::HashSet::new();
+            for (cells, sig) in phrases(&c.page, edge) {
+                let y = sig.0 as f32 / 200.;
+                if repeated.get(&sig).is_some_and(|&n| repeats(n, y)) {
+                    continue;
+                }
+                // Weigh letters: leaders, numbers and signs recur anywhere.
+                let weight = |i: &usize| {
+                    c.page.cells[*i]
+                        .text
+                        .chars()
+                        .filter(|c| c.is_alphabetic())
+                        .count()
+                };
+                let total: usize = cells.iter().map(weight).sum();
+                let echoed: usize = cells
+                    .iter()
+                    .filter(|&&i| running(&c.page.cells[i], c.page.height))
+                    .map(weight)
+                    .sum();
+                if echoed * 2 < total {
+                    quiet.extend(
+                        cells
+                            .into_iter()
+                            .map(|i| c.page.cells[i].bbox.map(f32::to_bits)),
+                    );
+                }
+            }
             let running = |cell: &Cell, height: f32| {
-                running(cell, height)
+                running(cell, height) && !quiet.contains(&cell.bbox.map(f32::to_bits))
                     || cell.hyperlink.is_some()
                         && cell.bbox[1] > divider
                         && cell.bbox[1] > height * 0.92

@@ -87,6 +87,35 @@ fn running_heads_and_unique_titles() {
     )
 }
 #[test]
+fn top_body_line_with_kerned_words_stays_in_body() {
+    // Each word is its own run, so common words recur at the height of the
+    // first body line on every page. Only the repeated head is furniture.
+    let lines = [
+        ["North", "river"],
+        ["East", "valley"],
+        ["West", "hills"],
+        ["South", "coast"],
+    ];
+    let pages: Vec<_> = lines
+        .iter()
+        .map(|[a, b]| {
+            format!(
+                "BT /F 9 Tf 10 490 Td (Book) Tj ET BT /D 10 Tf 10 465 Td [({a}) -300 (of) -300 (the) -300 ({b})] TJ ET"
+            )
+        })
+        .collect();
+    let d = parse(
+        "pdf",
+        &pdf(&pages.iter().map(String::as_str).collect::<Vec<_>>()),
+    )
+    .unwrap();
+    let m = d.to_markdown();
+    for [a, b] in lines {
+        assert!(m.contains(&format!("{a} of the {b}")), "{m}");
+    }
+    assert!(!m.contains("Book"), "{m}");
+}
+#[test]
 fn annotations_and_palette() {
     let mut doc =
         Document::load_mem(&pdf(&["BT /F 10 Tf 10 300 Td (Visit) Tj ET /Im Do"])).unwrap();
