@@ -340,3 +340,67 @@ fn cell_values_paths_and_shapes_survive_conversion() {
         assert_eq!(s.wrong, 0);
     }
 }
+
+#[cfg(test)]
+#[test]
+fn ordered_picture_links_round_trip_without_changing_strict_output() {
+    use docmill::ImageMode;
+    let (bytes, cases) = generate::book(3);
+    let doc = convert_bytes(&bytes, "packages.pdf", &Options::default()).unwrap();
+    let mut graph = doc.model(ImageMode::Placeholder);
+    let (md, index) = doc.markdown_with_index();
+    let index = serde_json::to_value(index).unwrap();
+    for case in cases
+        .iter()
+        .filter(|q| matches!(q.category.as_str(), "qfn" | "soic" | "framed" | "wiring"))
+    {
+        let mut links = 0;
+        for figure in index["figures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["page"] == case.page)
+        {
+            let node = graph
+                .0
+                .pointer(&figure["id"].as_str().unwrap()[1..])
+                .unwrap();
+            assert_eq!(
+                figure["associations"],
+                node["meta"]["docmill__associations"]
+            );
+            for a in figure["associations"].as_array().expect("typed links") {
+                assert_eq!(a["kind"], "pin");
+                let text = |k: usize| {
+                    figure["labels"][a["labels"][k].as_u64().unwrap() as usize]
+                        .as_str()
+                        .unwrap()
+                };
+                assert!(
+                    md.contains(&format!("{} {}", text(0), text(1))),
+                    "{} {}",
+                    text(0),
+                    text(1)
+                );
+                links += 1;
+            }
+        }
+        assert_eq!(
+            links,
+            case.figures.iter().map(|f| f.links.len()).sum::<usize>(),
+            "{}",
+            case.category
+        );
+    }
+    graph.remove_figure_labels();
+    assert!(!graph.json().contains("docmill__"));
+    let strict = Options {
+        strict_docling: true,
+        ..Default::default()
+    };
+    let plain = convert_bytes(&bytes, "packages.pdf", &strict).unwrap();
+    assert_eq!(
+        plain.markdown(ImageMode::Placeholder),
+        graph.markdown(ImageMode::Placeholder)
+    );
+}

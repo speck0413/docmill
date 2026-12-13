@@ -670,3 +670,66 @@ pub(super) fn stages(p: &mut Plate, r: &mut Rng) {
     }
     p.case.no_tables = true;
 }
+
+// Several copies of a device in one circuit. Each has its own pin
+// sequence. Terminal names may also sit inside the body of the symbol.
+pub(super) fn stacked(p: &mut Plate, r: &mut Rng) {
+    let x = r.range(201., 244.);
+    for k in 0..3 {
+        let t = 130. + k as f32 * 169.;
+        let mut f = Figure {
+            rect: [x - 22., t - 22., x + 173., t + 145.],
+            panel: true,
+            ..Default::default()
+        };
+        p.rect(x, t, 151., 123.);
+        let mut pins = strings(&[
+            "INT", "EN", "V+", "DATA", "GND", "CLK", "n.c.", "TX", "RX", "SYNC",
+        ]);
+        for i in 0..10 {
+            pins.swap(i, r.int(10))
+        }
+        let font = p.font;
+        let sz = r.range(7., 9.);
+        let ns = sz * r.range(0.77, 0.98);
+        for (i, name) in pins.into_iter().enumerate() {
+            let id = (i + 1).to_string();
+            if i == 4 || i == 9 {
+                let y = if i == 4 { t + 123. } else { t };
+                let d = if i == 4 { 1. } else { -1. };
+                p.line(x + 76., y, x + 76., y + 22. * d);
+                p.text(
+                    font,
+                    ns,
+                    x + 76. - advance(font, &id) * ns * 0.5,
+                    y + 14. * d + 3.,
+                    &id,
+                );
+                p.text(
+                    font,
+                    sz,
+                    x + 76. - advance(font, &name) * sz * 0.5,
+                    y - 10. * d + 3.,
+                    &name,
+                );
+            } else {
+                let left = i < 4;
+                let y = t + 25. + (if left { i } else { 8 - i }) as f32 * 24.;
+                let side = if left { x } else { x + 151. };
+                p.rect(if left { side - 22. } else { side }, y - 5., 22., 10.);
+                let n = side + if left { -14. } else { 9. };
+                let a = side
+                    + if left {
+                        7.
+                    } else {
+                        -7. - sz * advance(font, &name)
+                    };
+                p.text(font, ns, n, y + 3., &id);
+                p.text(font, sz, a, y + 3. + r.range(-1., 1.), &name);
+            }
+            f.labels.extend([id.clone(), name.clone()]);
+            f.links.push(vec!["pin".into(), id, name]);
+        }
+        p.figure(f);
+    }
+}
