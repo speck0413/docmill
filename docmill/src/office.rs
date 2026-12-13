@@ -300,7 +300,8 @@ fn coord(s: &str) -> Option<(usize, usize)> {
             .checked_mul(26)?
             .checked_add((c.to_ascii_uppercase() - 64) as usize)?
     }
-    Some((s.trim_start_matches(char::is_alphabetic).parse().ok()?, col))
+    let row = s.trim_start_matches(char::is_alphabetic).parse().ok()?;
+    ((1..=1048576).contains(&row) && (1..=16384).contains(&col)).then_some((row, col))
 }
 fn sheet(p: &mut Page, root: Node, shared: &[String]) -> Result<()> {
     let mut cells = BTreeMap::new();
@@ -316,6 +317,15 @@ fn sheet(p: &mut Page, root: Node, shared: &[String]) -> Result<()> {
                 .clone(),
             "inlineStr" => text(c),
             "b" => if v == "1" { "True" } else { "False" }.into(),
+            // Excel General uses 15 significant digits. Keep integer identifiers intact.
+            "" | "n"
+                if v.contains('.')
+                    && v.len() > 16
+                    && v.parse::<f64>().is_ok_and(f64::is_finite) =>
+            {
+                let value = v.parse::<f64>()?;
+                format!("{value:.14e}").parse::<f64>()?.to_string()
+            }
             _ => v.to_string(),
         };
         if !t.is_empty() {
@@ -328,7 +338,10 @@ fn sheet(p: &mut Page, root: Node, shared: &[String]) -> Result<()> {
             && let Some(t) = cells.get(&a).cloned()
         {
             anyhow::ensure!(
-                b.0.saturating_sub(a.0) < 10000 && b.1.saturating_sub(a.1) < 1024,
+                b.0.saturating_sub(a.0) < 10000
+                    && b.1.saturating_sub(a.1) < 1024
+                    && (b.0.saturating_sub(a.0) + 1) * (b.1.saturating_sub(a.1) + 1)
+                        < 64_000_000 / (t.len() + 64),
                 "merge too large"
             );
             for i in a.0..=b.0 {

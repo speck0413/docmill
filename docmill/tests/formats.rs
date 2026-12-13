@@ -43,3 +43,8 @@ fn asset() {
     assert!(d.assets[0].png.starts_with(b"\x89PNG"));
     assert!(d.to_markdown().starts_with("Tiny\n\n![Image]("));
 }
+#[test]
+fn nested_style_and_definition_link() {
+    let m=read("html","<p><b><strong>Hey</strong></b></p><dl><dt><code><a href='a_b'>x_y</a></code></dt><dd>test</dd></dl>").to_markdown();
+    assert_eq!(m, "**Hey**\n\n- [**x\\_y**](a_b)\n    - test")
+}

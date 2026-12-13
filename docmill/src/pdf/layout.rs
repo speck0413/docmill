@@ -6,6 +6,7 @@ struct Part {
     y: f32,
     size: f32,
     bold: bool,
+    link: Option<String>,
     t: String,
 }
 impl Part {
@@ -19,11 +20,16 @@ impl Part {
             size: c.size,
             bold: f.contains("bold") || f.contains("black") || f.contains("heavy"),
             t: c.text.clone(),
+            link: c.hyperlink.clone(),
         }
     }
     fn add(&mut self, b: &Self) {
         if b.x - self.end > self.size * 0.14 && !self.t.ends_with(' ') && !b.t.starts_with(' ') {
             self.t.push(' ')
+        }
+        self.bold &= b.bold;
+        if self.link != b.link {
+            self.link = None
         }
         self.t += &b.t;
         self.end = self.end.max(b.end);
@@ -58,7 +64,7 @@ fn lines(mut parts: Vec<Part>) -> Vec<Vec<Part>> {
     let mut rows: Vec<Vec<Part>> = vec![];
     for p in parts {
         if let Some(r) = rows.last_mut()
-            && (p.y - r[0].y).abs() < p.size.max(r[0].size) * 0.44
+            && (p.y - r[0].y).abs() < p.size.max(r[0].size) * 0.48
         {
             r.push(p)
         } else {
@@ -100,6 +106,13 @@ fn unique(coords: &mut Vec<f32>) {
 // Join fragmented strokes before looking for parallel row boundaries.
 // A table needs at least two populated columns and two populated rows.
 fn grids(parts: &mut Vec<Part>, rules: &[[f32; 4]], out: &mut Vec<Placed>) {
+    // Cluster coincident x positions. Many producers stroke each cell separately.
+    let mut vertical: Vec<_> = rules
+        .iter()
+        .filter(|[x, y, a, b]| a - x < 1. && b - y > 4.)
+        .copied()
+        .collect();
+    vertical.sort_by(|a, b| a[0].total_cmp(&b[0]));
     let mut hs: Vec<_> = rules
         .iter()
         .filter(|[x, y, a, b]| b - y < 1. && a - x > 3.)
@@ -119,7 +132,7 @@ fn grids(parts: &mut Vec<Part>, rules: &[[f32; 4]], out: &mut Vec<Placed>) {
         }
     }
     let mut groups: Vec<(f32, f32, Vec<f32>)> = vec![];
-    for [x, y, a, _] in joined {
+    for &[x, y, a, _] in &joined {
         if a - x < 40. {
             continue;
         }
@@ -131,7 +144,21 @@ fn grids(parts: &mut Vec<Part>, rules: &[[f32; 4]], out: &mut Vec<Placed>) {
             groups.push((x, a, vec![y]))
         }
     }
+    groups.sort_by(|a, b| (b.1 - b.0).total_cmp(&(a.1 - a.0)));
     for (left, right, mut ys) in groups {
+        if ys.len() >= 2 {
+            let (top, bottom) = (ys[0], *ys.last().unwrap());
+            for &[x, y, a, _] in &joined {
+                if y > top
+                    && y < bottom
+                    && x >= left - 2.
+                    && a <= right + 2.
+                    && a - x > (right - left) * 0.22
+                {
+                    ys.push(y)
+                }
+            }
+        }
         unique(&mut ys);
         if ys.len() < 3 {
             continue;
@@ -155,11 +182,27 @@ fn grids(parts: &mut Vec<Part>, rules: &[[f32; 4]], out: &mut Vec<Placed>) {
             let top = bounds[0];
             let bottom = bounds[bounds.len() - 1];
             let mut xs = vec![left, right];
-            for &[x, y, a, b] in rules {
-                if a - x < 1.
-                    && x > left + 3.
-                    && x < right - 3.
-                    && b.min(bottom) - y.max(top) > (bottom - top) * 0.45
+            for col in vertical.chunk_by(|a, b| (a[0] - b[0]).abs() < 1.) {
+                let x = col[0][0];
+                if x <= left + 3. || x >= right - 3. {
+                    continue;
+                }
+                let mut intervals: Vec<_> = col
+                    .iter()
+                    .map(|[_, y, _, b]| (y.max(top), b.min(bottom)))
+                    .filter(|(y, b)| b > y)
+                    .collect();
+                intervals.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let mut covered = 0.;
+                let mut cursor = top;
+                for (a, b) in intervals {
+                    covered += (b - a.max(cursor)).max(0.);
+                    cursor = cursor.max(b)
+                }
+                if covered > (bottom - top) * 0.25
+                    || col
+                        .iter()
+                        .any(|[_, y, _, b]| *y <= top + 1. && *b >= bounds[1] - 1.)
                 {
                     xs.push(x)
                 }
@@ -186,6 +229,8 @@ fn grids(parts: &mut Vec<Part>, rules: &[[f32; 4]], out: &mut Vec<Placed>) {
             }
             grid.retain(|r| r.iter().any(|v| !v.is_empty()));
             if grid.len() >= 2
+                && grid.iter().flatten().filter(|t| !t.is_empty()).count() * 5
+                    >= grid.len() * (xs.len() - 1)
                 && grid
                     .iter()
                     .any(|r| r.iter().filter(|v| !v.is_empty()).count() > 1)
@@ -292,13 +337,29 @@ fn flow(rows: Vec<Vec<Part>>, base: f32, out: &mut Vec<Block>) {
                 && (p.size - q.size).abs() < 1.
                 && (p.x - q.x).abs() < base * 2.5
         });
-        let t = escape(&p.t);
+        let mut t = escape(&p.t);
+        if let Some(link) = &p.link {
+            t = format!(
+                "[{t}]({})",
+                link.replace(' ', "%20")
+                    .replace(')', "%29")
+                    .replace('(', "%28")
+            )
+        }
         let caption = ["Table ", "Figure ", "Fig. "].iter().any(|s| {
             p.t.strip_prefix(s)
                 .is_some_and(|s| s.starts_with(char::is_numeric))
         });
-        let heading = p.size > base * 1.32 || p.bold && p.size > base * 1.08;
-        if caption {
+        let heading = !p.t.contains(".....")
+            && (p.size > base * 1.32
+                || p.bold
+                    && (p.size > base * 1.08
+                        || p.size >= base * 0.98
+                            && p.t.len() < 90
+                            && p.t.chars().any(char::is_alphabetic)
+                            && row.len() == 1
+                            && !p.t.ends_with(':')));
+        if caption && !(heading && p.t.split_whitespace().count() == 2) {
             out.push(Block::Caption(t))
         } else if heading {
             if let Some(Block::Heading(_, s)) = out.last_mut()
@@ -327,13 +388,22 @@ fn flow(rows: Vec<Vec<Part>>, base: f32, out: &mut Vec<Block>) {
 pub(super) fn assemble(d: &mut Document, cs: Vec<Canvas>) {
     let mut sizes = HashMap::new();
     let mut margins = HashMap::new();
+    let signature = |cell: &Cell, y: f32| {
+        (
+            (y * 200.).round() as i32,
+            cell.text
+                .chars()
+                .filter(|c| !c.is_ascii_digit())
+                .collect::<String>(),
+        )
+    };
     for c in &cs {
         let mut seen = std::collections::HashSet::new();
         for cell in &c.page.cells {
             *sizes.entry(cell.size.round() as i32).or_insert(0usize) += cell.text.len();
             let y = cell.bbox[1] / c.page.height;
-            if !(0.09..0.91).contains(&y) {
-                seen.insert((y * 200.).round() as i32);
+            if !(0.078..0.92).contains(&y) {
+                seen.insert(signature(cell, y));
             }
         }
         for v in seen {
@@ -355,9 +425,10 @@ pub(super) fn assemble(d: &mut Document, cs: Vec<Canvas>) {
             .filter(|cell| {
                 let y = cell.bbox[1] / page.height;
                 !cell.text.trim().is_empty()
-                    && !margins
-                        .get(&((y * 200.).round() as i32))
-                        .is_some_and(|n| *n >= 3 && n * 3 > count)
+                    && ((0.078..0.92).contains(&y)
+                        || !margins
+                            .get(&signature(cell, y))
+                            .is_some_and(|n| *n >= 3 && n * 5 > count))
             })
             .map(Part::from)
             .collect();

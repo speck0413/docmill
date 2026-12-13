@@ -37,7 +37,15 @@ fn formatted(a: El) -> String {
             let f = fence(&t, 1);
             format!("{f}{t}{f}")
         }
-        "strong" | "b" => format!("**{}**", inline(a).trim()),
+        "strong" | "b" => {
+            let t = inline(a);
+            let t = t.trim();
+            if t.starts_with("**") && t.ends_with("**") {
+                t.into()
+            } else {
+                format!("**{t}**")
+            }
+        }
         "em" | "i" | "var" => format!("*{}*", inline(a).trim()),
         "del" | "s" => format!("~~{}~~", inline(a).trim()),
         "q" => format!("“{}”", inline(a)),
@@ -181,7 +189,16 @@ impl Walk<'_> {
                     n = n.saturating_add(1);
                     let mut text = clean(&inline(item));
                     if kind == "dt" {
-                        text = format!("**{}**", text.trim_matches(['`', '*']))
+                        let label = escape(&words(&raw(item)));
+                        text = if let Some(url) = item
+                            .select(&select("a[href]"))
+                            .next()
+                            .and_then(|a| a.attr("href"))
+                        {
+                            format!("[**{label}**]({url})")
+                        } else {
+                            format!("**{label}**")
+                        }
                     }
                     if !text.is_empty() {
                         self.blocks.push(Block::List {

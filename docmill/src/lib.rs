@@ -30,6 +30,7 @@ pub struct Page {
 pub struct Cell {
     pub text: String,
     pub font: String,
+    pub hyperlink: Option<String>,
     pub size: f32,
     pub bbox: [f32; 4],
 }

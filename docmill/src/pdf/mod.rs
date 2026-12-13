@@ -131,6 +131,7 @@ impl<'a> Engine<'a> {
             c.page.cells.push(Cell {
                 text: t,
                 font: f.name.clone(),
+                hyperlink: None,
                 size,
                 bbox,
             })
@@ -277,6 +278,22 @@ impl<'a> Engine<'a> {
     }
 }
 fn decode_image(doc: &Pdf, st: &Stream) -> Option<image::DynamicImage> {
+    let img = decode_pixels(doc, st)?;
+    if let Some(mask) = get(doc, &st.dict, b"SMask")
+        .and_then(|v| v.as_stream().ok())
+        .and_then(|m| decode_pixels(doc, m))
+        && mask.width() == img.width()
+        && mask.height() == img.height()
+    {
+        let mut rgba = img.into_rgba8();
+        for (pixel, a) in rgba.pixels_mut().zip(mask.to_luma8().pixels()) {
+            pixel.0[3] = a.0[0]
+        }
+        return Some(rgba.into());
+    }
+    Some(img)
+}
+fn decode_pixels(doc: &Pdf, st: &Stream) -> Option<image::DynamicImage> {
     let d = &st.dict;
     if st.content.starts_with(&[0xff, 0xd8]) {
         return image::load_from_memory(&st.content).ok();
@@ -289,7 +306,34 @@ fn decode_image(doc: &Pdf, st: &Stream) -> Option<image::DynamicImage> {
     let b = st.get_plain_content_with_limit(200 << 20).ok()?;
     let cs = get(doc, d, b"ColorSpace")?;
     let size = w as usize * h as usize;
-    match number(d, b"BitsPerComponent", 8.) as usize {
+    let bits = number(d, b"BitsPerComponent", 8.) as usize;
+    if let Ok(palette) = cs.as_array()
+        && palette.len() == 4
+        && palette[0].as_name().ok() == Some(b"Indexed")
+    {
+        if !matches!(bits, 1 | 2 | 4 | 8) || palette[1].as_name().ok() != Some(b"DeviceRGB") {
+            return None;
+        }
+        let lookup = doc.dereference(&palette[3]).ok()?.1;
+        let colors = match lookup {
+            Obj::String(s, _) => s.clone(),
+            Obj::Stream(s) => s.get_plain_content_with_limit(4096).ok()?,
+            _ => return None,
+        };
+        let mut rgb = Vec::with_capacity(size * 3);
+        let stride = (w as usize * bits).div_ceil(8);
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let offset = x * bits;
+                let value =
+                    usize::from(*b.get(y * stride + offset / 8)?) >> (8 - bits - offset % 8);
+                let i = (value & ((1 << bits) - 1)) * 3;
+                rgb.extend_from_slice(colors.get(i..i + 3)?)
+            }
+        }
+        return image::RgbImage::from_raw(w, h, rgb).map(Into::into);
+    }
+    match bits {
         1 => {
             let stride = (w as usize).div_ceil(8);
             if b.len() < stride * h as usize {
@@ -373,6 +417,33 @@ pub fn read(out: &mut Document, data: &[u8]) -> Result<()> {
                 0,
             )
             .with_context(|| format!("page {page_no}"))?;
+        for a in doc.get_page_annotations(id).unwrap_or_default() {
+            if name_of(a) != b"Link" {
+                continue;
+            }
+            if let Some(rect) = array(&doc, a, b"Rect")
+                && rect.len() == 4
+                && let Some(action) = get(&doc, a, b"A").and_then(|o| o.as_dict().ok())
+                && let Some(uri) =
+                    get(&doc, action, b"URI").and_then(|o| lopdf::decode_text_string(o).ok())
+                && (uri.starts_with("https://")
+                    || uri.starts_with("http://")
+                    || uri.starts_with("mailto:"))
+            {
+                let [l, t, r, b] = ctm.rect(
+                    num(&rect[0]),
+                    num(&rect[1]),
+                    num(&rect[2]) - num(&rect[0]),
+                    num(&rect[3]) - num(&rect[1]),
+                );
+                for cell in &mut c.page.cells {
+                    let [x, y, x2, y2] = cell.bbox;
+                    if (l..=r).contains(&((x + x2) * 0.5)) && (t..=b).contains(&((y + y2) * 0.5)) {
+                        cell.hyperlink = Some(uri.clone())
+                    }
+                }
+            }
+        }
         c.page.no_text = c.page.cells.iter().all(|v| v.text.trim().is_empty());
         if c.page.no_text {
             engine.output.warnings.push(format!(

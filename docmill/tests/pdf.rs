@@ -60,3 +60,69 @@ fn ruled_and_aligned() {
     }
     assert!(d.to_markdown().contains("## Title"))
 }
+#[test]
+fn short_vertical_rules_and_partial_row() {
+    let d=parse("pdf",&pdf(&["10 400 200 60 re 110 400 m 110 420 l 110 420 m 110 440 l 110 440 m 110 460 l 10 440 m 210 440 l 110 420 m 210 420 l S BT /F 10 Tf 20 445 Td (Name) Tj 100 0 Td (Qty) Tj -100 -30 Td (Bee) Tj 100 10 Td (20) Tj 0 -20 Td (30) Tj ET"])).unwrap();
+    assert!(
+        matches!(&d.pages[0].blocks[0],Block::Table(r) if r.len()==3&&r[1][1]=="20"&&r[2][1]=="30"),
+        "{:?}",
+        d.pages[0].blocks
+    );
+}
+#[test]
+fn running_heads_and_unique_titles() {
+    let d = parse(
+        "pdf",
+        &pdf(&[
+            "BT /F 9 Tf 10 490 Td (Book) Tj /F 16 Tf 0 -15 Td (North) Tj ET",
+            "BT /F 9 Tf 10 490 Td (Book) Tj /F 16 Tf 0 -15 Td (East) Tj ET",
+            "BT /F 9 Tf 10 490 Td (Book) Tj /F 16 Tf 0 -15 Td (West) Tj ET",
+        ]),
+    )
+    .unwrap();
+    let m = d.to_markdown();
+    assert!(
+        m.contains("North") && m.contains("West") && !m.contains("Book"),
+        "{m}"
+    )
+}
+#[test]
+fn annotations_and_palette() {
+    let mut doc =
+        Document::load_mem(&pdf(&["BT /F 10 Tf 10 300 Td (Visit) Tj ET /Im Do"])).unwrap();
+    let id = doc.get_pages()[&1];
+    let action = dictionary! {"S"=>"URI","URI"=>Object::string_literal("https://example.org/a_b")};
+    let link=doc.add_object(dictionary!{"Subtype"=>"Link","Rect"=>vec![9.into(),297.into(),41.into(),311.into()],"A"=>action});
+    doc.get_object_mut(id)
+        .unwrap()
+        .as_dict_mut()
+        .unwrap()
+        .set("Annots", vec![Object::Reference(link)]);
+    for o in doc.objects.values_mut() {
+        if let Ok(st) = o.as_stream_mut()
+            && st.dict.has(b"ColorSpace")
+        {
+            st.dict.set(
+                "ColorSpace",
+                vec![
+                    "Indexed".into(),
+                    "DeviceRGB".into(),
+                    1.into(),
+                    Object::string_literal(vec![0, 0, 0, 0, 200, 0]),
+                ],
+            );
+            st.set_content(vec![1]);
+        }
+    }
+    let mut data = vec![];
+    doc.save_to(&mut data).unwrap();
+    let d = parse("pdf", &data).unwrap();
+    assert!(d.to_markdown().contains("[Visit](https://example.org/a_b)"));
+    assert_eq!(
+        image::load_from_memory(&d.assets[0].png)
+            .unwrap()
+            .to_rgb8()
+            .as_raw(),
+        &[0, 200, 0]
+    );
+}

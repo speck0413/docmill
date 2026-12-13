@@ -60,3 +60,22 @@ fn sheet() {
     assert_eq!(d.pages[0].name, "Sales");
     assert!(d.to_markdown().contains("Title"))
 }
+#[test]
+fn general_numbers() {
+    let b = package(&[
+        (
+            "xl/workbook.xml",
+            "<workbook><sheet name='A' id='x'/></workbook>",
+        ),
+        (
+            "xl/_rels/workbook.xml.rels",
+            "<R><Relationship Id='x' Target='a.xml'/></R>",
+        ),
+        (
+            "xl/a.xml",
+            "<worksheet><row><c r='A1'><v>2.300000000000001</v></c><c r='B1'><v>2.3456789012345</v></c></row></worksheet>",
+        ),
+    ]);
+    let m = parse("xlsx", &b).unwrap().to_markdown();
+    assert!(m.contains("2.3 ") && m.contains("2.3456789012345"), "{m}")
+}
