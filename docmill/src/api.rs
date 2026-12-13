@@ -36,6 +36,10 @@ pub enum Error {
 pub enum Limit {
     Bytes,
     Pages,
+    /// Expanded positions in all tables, including implicit empty cells.
+    TableCells,
+    /// Internal guard on a decoded part or on padded table expansion.
+    ExpandedBytes,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -87,6 +91,7 @@ impl Options {
         let maximum = match limit {
             Limit::Bytes => self.max_bytes,
             Limit::Pages => self.max_pages,
+            Limit::TableCells | Limit::ExpandedBytes => None,
         };
         if let Some(maximum) = maximum
             && actual > maximum as u64

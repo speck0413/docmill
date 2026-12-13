@@ -9,7 +9,15 @@ type Parts<'a> = zip::ZipArchive<Cursor<&'a [u8]>>;
 type Links = HashMap<String, String>;
 fn bytes(z: &mut Parts, name: &str) -> Result<Vec<u8>> {
     let mut b = vec![];
-    z.by_name(name)?.take(128 << 20).read_to_end(&mut b)?;
+    let part = z.by_name(name)?;
+    let limit = 128 << 20;
+    limits::check(
+        Limit::ExpandedBytes,
+        usize::try_from(part.size()).unwrap_or(usize::MAX),
+        limit,
+    )?;
+    part.take((limit + 1) as u64).read_to_end(&mut b)?;
+    limits::check(Limit::ExpandedBytes, b.len(), limit)?;
     Ok(b)
 }
 fn xml(z: &mut Parts, name: &str) -> Result<String> {
@@ -125,7 +133,8 @@ fn rich(n: Node, rels: &Links) -> Vec<Run> {
     }
     s
 }
-fn table(n: Node) -> Block {
+fn table(n: Node) -> Result<Block> {
+    let mut expanded = 0usize;
     let mut grid: Vec<Vec<String>> = vec![];
     for tr in n.children().filter(|x| x.has_tag_name("tr")) {
         let mut row = vec![];
@@ -149,11 +158,13 @@ fn table(n: Node) -> Block {
                 .parse::<usize>()
                 .unwrap_or(1)
                 .clamp(1, 256);
+            expanded = expanded.saturating_add((t.len() + 32).saturating_mul(span));
+            limits::check(Limit::ExpandedBytes, expanded, limits::TEXT_LIMIT)?;
             row.extend(std::iter::repeat_n(t, span));
         }
         grid.push(row)
     }
-    Block::Table(grid)
+    Ok(Block::Table(grid))
 }
 fn word(d: &mut Document, z: &mut Parts) -> Result<()> {
     let file = "word/document.xml";
@@ -175,7 +186,7 @@ fn word(d: &mut Document, z: &mut Parts) -> Result<()> {
                 .any(|a| matches!(a.tag_name().name(), "tbl" | "p"))
     }) {
         if n.has_tag_name("tbl") {
-            p.blocks.push(table(n));
+            p.blocks.push(table(n)?);
             pictures(d, z, &rels, &mut p, n);
             continue;
         }
@@ -286,7 +297,7 @@ fn placeholders(z: &mut Parts, rels: &Links) -> BTreeMap<String, [f32; 4]> {
     }
     result
 }
-fn slide(d: &mut Document, z: &mut Parts, rels: &Links, p: &mut Page, root: Node) {
+fn slide(d: &mut Document, z: &mut Parts, rels: &Links, p: &mut Page, root: Node) -> Result<()> {
     let inherited = placeholders(z, rels);
     for n in root
         .descendants()
@@ -297,7 +308,7 @@ fn slide(d: &mut Document, z: &mut Parts, rels: &Links, p: &mut Page, root: Node
             .unwrap_or([0., 0., p.width, p.height]);
         match n.tag_name().name() {
             "pic" => pictures(d, z, rels, p, n),
-            "tbl" => p.blocks.push(table(n)),
+            "tbl" => p.blocks.push(table(n)?),
             _ => {
                 let ph = find(n, "ph");
                 let kind = prop(n, "ph", "type");
@@ -330,6 +341,7 @@ fn slide(d: &mut Document, z: &mut Parts, rels: &Links, p: &mut Page, root: Node
         }
         p.bounds.resize(p.blocks.len(), bounds);
     }
+    Ok(())
 }
 fn coord(s: &str) -> Option<(usize, usize)> {
     let mut col = 0usize;
@@ -343,6 +355,7 @@ fn coord(s: &str) -> Option<(usize, usize)> {
 }
 fn sheet(p: &mut Page, root: Node, shared: &[String]) -> Result<()> {
     let mut cells = BTreeMap::new();
+    let mut expanded = 0usize;
     for c in root.descendants().filter(|x| x.has_tag_name("c")) {
         let Some(pos) = coord(attr(c, "r")) else {
             continue;
@@ -367,6 +380,8 @@ fn sheet(p: &mut Page, root: Node, shared: &[String]) -> Result<()> {
             _ => v.to_string(),
         };
         if !t.is_empty() {
+            expanded = expanded.saturating_add(t.len() + 64);
+            limits::check(Limit::ExpandedBytes, expanded, limits::TEXT_LIMIT)?;
             cells.insert(pos, t);
         }
     }
@@ -386,6 +401,10 @@ fn sheet(p: &mut Page, root: Node, shared: &[String]) -> Result<()> {
                         < 64_000_000 / (t.len() + 64),
                 "merge too large"
             );
+            expanded = expanded.saturating_add(
+                (b.0.saturating_sub(a.0) + 1) * (b.1.saturating_sub(a.1) + 1) * (t.len() + 64),
+            );
+            limits::check(Limit::ExpandedBytes, expanded, limits::TEXT_LIMIT)?;
             for i in a.0..=b.0 {
                 for j in a.1..=b.1 {
                     cells.insert((i, j), t.clone());
@@ -412,10 +431,11 @@ fn sheet(p: &mut Page, root: Node, shared: &[String]) -> Result<()> {
             .collect();
         cols.sort_unstable();
         cols.dedup();
-        anyhow::ensure!(
-            cols.len() * group.len() < 5_000_000,
-            "sparse sheet too large"
-        );
+        limits::check(
+            Limit::TableCells,
+            cols.len().saturating_mul(group.len()),
+            limits::CELL_LIMIT,
+        )?;
         for span in cols.chunk_by(|a, b| *b == *a + 1) {
             p.blocks.push(Block::Table(
                 group
@@ -472,7 +492,7 @@ pub fn read(d: &mut Document, data: &[u8], kind: &str, options: &Options) -> Res
         if slides {
             p.width = prop(doc.root(), "sldSz", "cx").parse().unwrap_or(0.);
             p.height = prop(doc.root(), "sldSz", "cy").parse().unwrap_or(0.);
-            slide(d, &mut z, &rels, &mut p, part.root())
+            slide(d, &mut z, &rels, &mut p, part.root())?
         } else {
             sheet(&mut p, part.root(), &shared)?;
             for drawing in part.descendants().filter(|x| x.has_tag_name("drawing")) {

@@ -113,6 +113,7 @@ struct Canvas {
     diagonals: Vec<[f32; 4]>,
     marks: Vec<[f32; 4]>,
     calls: usize,
+    decoded: usize,
 }
 fn resource<'a>(d: &'a Pdf, r: &'a Dict, kind: &[u8], id: &Obj) -> Option<&'a Obj> {
     get(d, get(d, r, kind)?.as_dict().ok()?, id.as_name().ok()?)
@@ -178,6 +179,8 @@ impl<'a> Engine<'a> {
         depth: u8,
     ) -> Result<()> {
         c.calls += 1;
+        c.decoded = c.decoded.saturating_add(bytes.len());
+        limits::check(Limit::ExpandedBytes, c.decoded, limits::TEXT_LIMIT)?;
         anyhow::ensure!(
             depth < 32 && c.calls < 10000,
             "excessive Form nesting or reuse"
@@ -189,6 +192,13 @@ impl<'a> Engine<'a> {
         let mut ink = vec![];
         let mut diagonals = vec![];
         for op in Content::decode_iter(bytes) {
+            anyhow::ensure!(
+                c.page.cells.len() <= 100_000
+                    && c.marks.len() + ink.len() <= 1_000_000
+                    && stack.len() <= 64_000
+                    && c.pics.len() <= 10_000,
+                "excessive PDF page complexity"
+            );
             let op = op?;
             let v = &op.operands;
             let n = |i| v.get(i).map_or(0., num);
@@ -518,6 +528,10 @@ pub fn read(out: &mut Document, data: &[u8], options: &Options) -> Result<()> {
             270 => (Matrix([0., -1., -1., 0., b, a]), b - y, a - x),
             _ => (Matrix([1., 0., 0., -1., -x, b]), a - x, b - y),
         };
+        anyhow::ensure!(
+            width.is_finite() && height.is_finite() && width > 0. && height > 0.,
+            "invalid page size on page {page_no}"
+        );
         let s = State {
             ctm,
             font: 0,

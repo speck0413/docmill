@@ -125,16 +125,23 @@ impl<'a> Font<'a> {
                 widths.insert(start.saturating_add(k as u32), num(v));
             }
         }
+        // A CID width range can be repeated with the same endpoints.
+        // Bound work independently of how many distinct keys survive.
+        let mut remaining = 1_000_000usize;
         if let Some(arr) = array(doc, metrics, b"W") {
             let mut it = arr.iter();
             while let (Some(first), Some(next)) = (it.next(), it.next()) {
+                if remaining == 0 {
+                    break;
+                }
                 let start = num(first) as u32;
                 if let Ok(a) = next.as_array() {
                     for (k, w) in a.iter().enumerate() {
                         widths.insert(start.saturating_add(k as u32), num(w));
                     }
                 } else if let Some(w) = it.next() {
-                    for k in start..=(num(next) as u32).min(65535) {
+                    for k in (start..=(num(next) as u32).min(65535)).take(remaining) {
+                        remaining -= 1;
                         widths.insert(k, num(w));
                     }
                 }

@@ -403,7 +403,7 @@ impl DoclingDocument {
             for t in tables {
                 let data = &mut t["data"];
                 let (rows, cols) = (index(&data["num_rows"]), index(&data["num_cols"]));
-                if rows.saturating_mul(cols) > 5_000_000 {
+                if rows == 0 || cols == 0 || rows.saturating_mul(cols) > 5_000_000 {
                     continue;
                 }
                 let mut grid = vec![vec![V::Null; cols]; rows];

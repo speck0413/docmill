@@ -10,6 +10,7 @@ use std::{
     io::Cursor,
     path::{Path, PathBuf},
 };
+mod limits;
 mod office;
 mod pdf;
 pub use pdf::render_page;
@@ -159,14 +160,24 @@ fn load(
                     })
                     .unwrap()
             };
-            let rows: Vec<Vec<String>> = csv::ReaderBuilder::new()
+            let mut rows = Vec::new();
+            let mut width = 0;
+            for record in csv::ReaderBuilder::new()
                 .has_headers(false)
                 .flexible(true)
                 .delimiter(sep)
                 .from_reader(s.as_bytes())
                 .records()
-                .map(|r| r.map(|r| r.iter().map(String::from).collect()))
-                .collect::<std::result::Result<_, _>>()?;
+            {
+                let record = record?;
+                width = width.max(record.len());
+                limits::check(
+                    Limit::TableCells,
+                    width.saturating_mul(rows.len() + 1),
+                    limits::CELL_LIMIT,
+                )?;
+                rows.push(record.iter().map(String::from).collect());
+            }
             d.pages.push(Page {
                 blocks: if rows.is_empty() {
                     vec![]
@@ -178,6 +189,7 @@ fn load(
         }
         _ => return Err(Error::UnsupportedFormat(kind.to_owned()).into()),
     }
+    d.validate_tables()?;
     if single {
         options.completed(1, 1)?
     }
