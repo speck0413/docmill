@@ -110,7 +110,23 @@ The binding shipping choices are a model-free default and a self-contained
 full executable. DOCMILL_MODELS is only a build input for the latter.
 Retain the geometric extractor as an independent baseline and fallback.
 
-## Next phase — TableFormer
+## Round 3 implementation
+
+The default build still has no checkpoints. Both builds now reconstruct
+stacked headers, infer missing boundaries from repeated stroke endpoints
+and aligned labels, and use a reading-order graph. The default graph runs
+on grouped text lines within the bands around placed tables and figures.
+Full orders semantic clusters and matches captions to neighboring graphics.
+
+Full runs Heron at 448 square with dynamically sized feature maps. The
+original 640 path is retained for numerical tests. Convolution input strips
+limit temporary storage. A shared page pool controls concurrent inference.
+Unresolved table crops use the pinned TableFormer model in
+`pdf/tableformer.rs`. See EVAL.md for checkpoint measurements.
+The original checklist below also describes work still open, particularly
+exact postprocessor parity, source-linked spans and held-out validation.
+
+## TableFormer implementation checklist
 
 1. Freeze reference tests on generated tables with header spans, partial
    borders, empty cells, rotated pages, multiple adjacent tables and numeric

@@ -2,7 +2,7 @@
 
 A Rust library and CLI for converting local attachments to Markdown and PNG
 assets offline. The default PDF pipeline uses geometric layout heuristics.
-The optional full build adds neural layout detection. See [the design](PLAN.md), [measurements](EVAL.md),
+The optional full build adds neural layout and table recognition. See [the design](PLAN.md), [measurements](EVAL.md),
 [dependencies](DEPENDENCIES.md) and [attribution](NOTICE).
 
 ## Use
@@ -55,8 +55,12 @@ The cells remain accessible on the page.
 
 The two builds share the API and CLI. No model directory is needed for
 the default. To build the full version, point DOCMILL_MODELS at the
-absolute directory containing `heron/model.safetensors` from the checkpoint
-listed in NOTICE. Cargo embeds the verified bytes. No model path or network
+directory containing `heron/model.safetensors` and
+`tableformer/fast/tableformer_fast.safetensors`. For checkpoint comparisons,
+set `DOCMILL_TABLEFORMER=accurate` at build time to substitute
+`tableformer/accurate/tableformer_accurate.safetensors`. Only the selected
+variant is linked. Include NOTICE, LICENSE-APACHE and LICENSE-CDLA with
+full distributions. Cargo embeds the verified bytes. No model path or network
 is used by the executable at runtime. Add `--features full` to any workspace
 build, test or Clippy command below, or enable `features = ["full"]` on the
 library dependency. Use release mode for CPU inference.
@@ -67,11 +71,19 @@ cargo build --release --locked --offline --features full --target x86_64-unknown
 RAYON_NUM_THREADS=1 target/x86_64-unknown-linux-musl/release/docmill eval ../REFERENCE/corpus -o full.md
 ```
 
-The full build processes up to 12 pages in parallel. Setting RAYON_NUM_THREADS
-to 1 keeps Candle matrix operations single-threaded inside each page.
-The checkpoint is initialized once per process. Budget memory for the
-weights, temporary activations per page and the input document. Both
-builds still use native text and geometric table structure recognition.
+The full build uses a process-wide worker pool. Set `DOCMILL_PAGES`
+before the first conversion to reduce its size (1–12, capped by available
+CPU parallelism). Set `RAYON_NUM_THREADS=1` to keep Candle matrix operations
+single-threaded within each page. Model initialization is lazy. The worker
+limit bounds simultaneous inference, while input bytes, extracted cells,
+page metadata and generated assets still scale with document size.
+
+Both builds read native PDF text. They reconstruct ruled grids first and
+repeat supported spanning labels in Markdown. Full uses TableFormer on
+unresolved table regions with at least four text runs. Malformed spans
+and weak token coverage fall back to aligned text extraction. Page-local
+reading order uses a directed graph of overlapping columns and rows.
+Only full has learned labels for captions, footnotes and furniture.
 
 ## Build and verify
 
@@ -93,7 +105,10 @@ with sibling `<stem>.docling.md` files. It parses GFM, ignores image labels,
 link destinations and markup, normalizes Unicode (NFKC), lowercases and
 compares multisets with Dice overlap, 200 × intersection / combined size.
 Text uses consecutive alphanumeric word pairs with a start sentinel. This
-captures local ordering but may miss large block moves. Cell scores use
+captures local ordering but may miss large block moves. Ordered uses
+longest common token subsequences within matching page numbers. Sum those
+lengths and divide twice that sum by the total token count on both sides.
+An unpaginated input uses one sequence. Cell scores use
 nonempty normalized strings with whitespace collapsed. Position adds exact
 page, table ordinal, row and column, so one missed table can shift later
 matches. The same-page figure score sums the smaller figure count on each page across
@@ -117,9 +132,10 @@ active build. EVAL.md joins the two runs by input file.
   Inputs and output are processed in memory. For untrusted uploads use
   application-level resource limits and treat generated links as untrusted.
 
-The full-only numerical test uses a generated page. Setting
+The full-only numerical tests use a generated page and an original
+four-row limits table in `docmill/tests/fixtures`. Setting
 `DOCMILL_CORPUS` to an absolute path to the reference corpus also enables
-the local two-pinout region check. For example, after setting DOCMILL_MODELS
+the local two-pinout region check and a ten-crop TableFormer comparison. For example, after setting DOCMILL_MODELS
 as above, run
 
 ```sh

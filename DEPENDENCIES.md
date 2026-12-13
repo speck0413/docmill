@@ -4,7 +4,7 @@ The following inventory comes from `cargo metadata --offline --locked --all-feat
 It includes all registry packages in the resolved graph, including build,
 procedural macro and target-specific dependencies. License expressions are the
 published Cargo values. The workspace packages are MIT.
-The full build embeds Heron. The default build has no model dependencies.
+The full build embeds Heron and one TableFormer checkpoint. The default build has no model dependencies.
 See NOTICE for the upstream port attribution.
 
 Direct uses
@@ -25,11 +25,13 @@ Direct uses
 * full enables candle-core and candle-nn for CPU tensors, layer normalization,
   activations and attention. gemm enables runtime dispatch for x86-v4 in
   Candle's Rust matrix backend. rayon distributes pages across CPU workers.
-  sha2 verifies the checkpoint at build time. No CUDA, Metal, native BLAS
+  sha2 verifies the checkpoints at build time. No CUDA, Metal, native BLAS
   or Python runtime is linked.
 * docling-project/docling-layout-heron is Apache-2.0. See NOTICE for
-  attribution and SHA-256. TableFormer is CDLA-Permissive-2.0 and remains
-  outside both builds.
+  attribution and SHA-256. docling-project/docling-models TableFormer (fast
+  or accurate) is CDLA-Permissive-2.0. See LICENSE-CDLA. Inference and
+  reading order follow the MIT-licensed Docling and docling-ibm-models
+  implementations. All checkpoint files stay outside source control.
 
 Default features are disabled for lopdf, zip, image, scraper and pulldown-cmark.
 The only links key belongs to rayon-core, which uses it to prevent duplicate

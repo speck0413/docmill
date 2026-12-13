@@ -17,7 +17,38 @@ Copyright 2025 Baidu Inc and The HuggingFace Inc. team.
 Copyright 2024 Microsoft Research, Inc. and The HuggingFace Inc. team. All rights reserved.
 Changes include fixed-shape CPU inference, folded normalization, channels-last
 convolutions and Rust bilinear deformable attention sampling.
-TableFormer (docling-models, CDLA-Permissive-2.0) is not distributed here.
+TableFormer, Docling project / IBM Research, Deep Search Team
+https://huggingface.co/docling-project/docling-models
+CDLA-Permissive-2.0, reproduced in LICENSE-CDLA. The full binary embeds
+one unmodified safetensors checkpoint. SHA-256 digests
+fast      3119563aab5a7c96fda4d621119b63fd8806272b86c30936d15507616422f718
+accurate  2a7d6c924b3cd12fb99a09280ca9c33a89c5d60b93253617d2e088c1a40374d9
+
+The table04_rs, OTSL and reading_order_rb algorithm ports follow Docling
+and docling-ibm-models. Modifications include channels-last CPU kernels,
+cached attention, native PDF token matching and page-local graph traversal.
+
+MIT License
+
+Copyright (c) 2024 International Business Machines
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 Both builds
 
