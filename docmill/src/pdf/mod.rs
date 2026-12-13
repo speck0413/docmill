@@ -724,7 +724,7 @@ pub fn read(out: &mut Document, data: &[u8], options: &Options) -> Result<()> {
         c.page.no_text = c.page.cells.iter().all(|v| v.text.trim().is_empty());
         if c.page.no_text {
             engine.output.warnings.push(format!(
-                "page {page_no}: no text layer (possibly scanned, outlined or blank)"
+                "page {page_no}: no extractable text (no text layer; possibly scanned, outlined or blank)"
             ))
         }
         canvases.push(c)

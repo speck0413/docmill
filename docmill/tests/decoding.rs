@@ -180,6 +180,15 @@ fn scan_signal_has_page_provenance_and_is_visible_in_markdown() {
         .map(|t| t["prov"][0]["page_no"].as_u64().unwrap())
         .collect::<Vec<_>>();
     assert_eq!(pages, [1, 2]);
+    // Callers and log scrapers key on this wording; keep it stable per page.
+    for n in [1, 2] {
+        let want = format!("page {n}: no extractable text");
+        assert!(
+            d.warnings.iter().any(|w| w.starts_with(&want)),
+            "{:?}",
+            d.warnings
+        );
+    }
 }
 
 #[test]
