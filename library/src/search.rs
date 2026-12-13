@@ -241,7 +241,7 @@ fn make_hit(view: View<'_>, id: u32, score: f64, keys: &[String]) -> Result<Hit>
         .filter(|h| *h != 0)
         .map(|h| view.heading(h))
         .collect::<Result<Vec<_>>>()?;
-    let (data, truncated) = view.content(&row, BLOCK)?;
+
     Ok(Hit {
         doc_id: view.record.info.id,
         name: view.record.info.name.clone(),
@@ -252,51 +252,7 @@ fn make_hit(view: View<'_>, id: u32, score: f64, keys: &[String]) -> Result<Hit>
         heading_path: headings,
         first_line: row.first,
         last_line: row.last,
-        snippet: snippet(&data, truncated, keys),
+        snippet: crate::snippet::select(view, &row, keys)?,
         score,
     })
-}
-
-// Prefer a short window containing distinct matched terms over the start of
-// a long paragraph or the same header repeated in every table chunk.
-fn snippet(text: &str, truncated: bool, keys: &[String]) -> String {
-    const WINDOW: usize = 276;
-    let mut best = 0;
-    let mut chosen = 0..text.floor_char_boundary(WINDOW);
-    let mut start = 0;
-    if text.len() > WINDOW && !keys.is_empty() {
-        loop {
-            let end = text.floor_char_boundary(start + WINDOW);
-            let mut mask = 0u64;
-            tokenize(&text[start..end], false, |term| {
-                if let Ok(i) = keys.binary_search_by(|k| k.as_str().cmp(term)) {
-                    mask |= 1 << i;
-                }
-            });
-            if mask.count_ones() > best {
-                best = mask.count_ones();
-                chosen = start..end;
-            }
-            if end == text.len() || best as usize == keys.len() {
-                break;
-            }
-            start = text.ceil_char_boundary(start + WINDOW / 2);
-        }
-    }
-    let part = &text[chosen.clone()];
-    let clean = part
-        .replace("\\_", "_")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    format!(
-        "{}{}{}",
-        if chosen.start > 0 { "…" } else { "" },
-        clean,
-        if truncated || chosen.end < text.len() {
-            "…"
-        } else {
-            ""
-        }
-    )
 }

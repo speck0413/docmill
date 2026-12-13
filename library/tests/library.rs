@@ -361,3 +361,199 @@ fn long_unicode_line_crosses_blocks_without_affecting_other_reads() {
     assert!(h.snippet.contains("END_SENSOR_75"), "{h:?}");
     assert!(h.snippet.len() <= 320);
 }
+
+#[test]
+fn snippets_target_the_matching_row_even_in_a_very_wide_table() {
+    let tmp = Temp::new();
+    let lib = Library::create(tmp.file()).unwrap();
+    let data = format!(
+        "Signal,Notes\nP1,neighbour\nP2,WAKE_EN active low\nP3,neighbour\nP4,{} final PIN_X872 33µA",
+        "測定 ".repeat(10_000)
+    );
+    lib.add_bytes(data.as_bytes(), "wide.csv", &Default::default())
+        .unwrap();
+    let opts = SearchOptions::default();
+    let result = lib.search("WAKE_EN", &opts).unwrap();
+    let snippet = &result[0].snippet;
+    assert!(
+        snippet.contains("WAKE_EN") && !snippet.contains("neighbour"),
+        "{snippet}"
+    );
+    let tail = lib.search("PIN_X872", &opts).unwrap();
+    let snippet = &tail[0].snippet;
+    assert!(
+        snippet.len() <= 320 && snippet.contains("PIN_X872"),
+        "{snippet}"
+    );
+}
+
+#[test]
+fn global_bm25_statistics_are_live_and_filters_do_not_change_scores() {
+    let tmp = Temp::new();
+    let lib = Library::create(tmp.file()).unwrap();
+    for words in ["alpha alpha", "alpha beta gamma", "other"] {
+        lib.add_bytes(words.as_bytes(), "words.md", &Default::default())
+            .unwrap();
+    }
+    let opts = SearchOptions::default();
+    let hits = lib.search("alpha", &opts).unwrap();
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0].doc_id, 1);
+    assert!((hits[0].score - 1.6f64.ln() * 2. * 1.6 / 2.6).abs() < 1e-9);
+    let second = lib
+        .search(
+            "alpha",
+            &SearchOptions {
+                doc: Some(2),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(second, hits[1..]);
+    lib.remove(1).unwrap();
+    let got = lib.search("alpha", &opts).unwrap();
+    assert_eq!(got.len(), 1);
+    let expected = 2f64.ln() * 1.6 / (1. + 0.6 * (0.8 + 0.2 * 3. / 2.));
+    assert!((got[0].score - expected).abs() < 1e-9);
+    assert!(lib.search(&"X".repeat(4097), &opts).is_err());
+    assert!(
+        lib.search(
+            "alpha",
+            &SearchOptions {
+                limit: usize::MAX,
+                ..Default::default()
+            }
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn external_ranker_resolves_the_same_citations() {
+    use docmill_library::{Hit, Result, Retriever};
+    struct Fixed;
+    impl Retriever for Fixed {
+        fn search(&self, lib: &Library, query: &str, _: &SearchOptions) -> Result<Vec<Hit>> {
+            Ok(vec![lib.resolve_hit(1, 1, 0.75, query)?])
+        }
+    }
+    let tmp = Temp::new();
+    let lib = Library::create(tmp.file()).unwrap();
+    lib.add_bytes(RAW, "source.csv", &Default::default())
+        .unwrap();
+    let opts = SearchOptions::default();
+    let mut expected = lib.search("GPIO_2", &opts).unwrap();
+    expected[0].score = 0.75;
+    assert_eq!(Fixed.search(&lib, "GPIO_2", &opts).unwrap(), expected);
+    assert!(lib.resolve_hit(1, 1, f64::NAN, "").is_err());
+    assert!(lib.resolve_hit(1, 2, 1.0, "").is_err());
+}
+
+fn three_pages() -> Vec<u8> {
+    use lopdf::{Document, Object, Stream, dictionary};
+    let mut pdf = Document::with_version("1.5");
+    let pages = pdf.new_object_id();
+    let font =
+        pdf.add_object(dictionary! {"Type"=>"Font","Subtype"=>"Type1","BaseFont"=>"Helvetica"});
+    let mut kids = vec![];
+    for program in [
+        "BT /F 14 Tf 30 300 Td (Serial interface overview) Tj ET",
+        "",
+        "70 240 230 100 re S 75 245 m 292 332 l S BT /F 12 Tf 100 282 Td (SYNC7) Tj 0 -68 Td (Figure 1. Feedback signals) Tj ET",
+    ] {
+        let contents = pdf.add_object(Stream::new(dictionary! {}, program.as_bytes().to_vec()));
+        let page =
+            pdf.add_object(dictionary! {"Type"=>"Page","Parent"=>pages,"Contents"=>contents});
+        kids.push(Object::Reference(page));
+    }
+    let size: Vec<Object> = vec![0.into(), 0.into(), 400.into(), 500.into()];
+    pdf.objects.insert(
+        pages,
+        dictionary! {"Type"=>"Pages","Kids"=>kids,"Count"=>3,"MediaBox"=>size,
+        "Resources"=>dictionary!{"Font"=>dictionary!{"F"=>font}}}
+        .into(),
+    );
+    let root = pdf.add_object(dictionary! {"Type"=>"Catalog","Pages"=>pages});
+    pdf.trailer.set("Root", root);
+    let mut bytes = Vec::new();
+    pdf.save_to(&mut bytes).unwrap();
+    bytes
+}
+
+#[test]
+fn figure_captions_and_labels_are_searchable_with_empty_pages_preserved() {
+    use std::sync::Mutex;
+    let tmp = Temp::new();
+    let lib = Library::create(tmp.file()).unwrap();
+    let bytes = three_pages();
+    let calls = Arc::new(Mutex::new(vec![]));
+    let out = calls.clone();
+    let mut opts = AddOptions {
+        max_pages: Some(2),
+        ..Default::default()
+    };
+    assert!(lib.add_bytes(&bytes, "circuit.pdf", &opts).is_err());
+    opts.max_pages = Some(3);
+    opts.progress = Some(Arc::new(move |n, total| {
+        out.lock().unwrap().push((n, total))
+    }));
+    let d = lib.add_bytes(&bytes, "circuit.pdf", &opts).unwrap();
+    assert_eq!(*calls.lock().unwrap(), [(1, 3), (2, 3), (3, 3)]);
+    assert_eq!(d.pages, 3);
+    assert!(lib.read(d.id, Read::Page(2), 1).unwrap().text.is_empty());
+    assert!(
+        lib.read(d.id, Read::Page(3), 512)
+            .unwrap()
+            .text
+            .starts_with("<!-- page: 3 -->")
+    );
+    let filter = SearchOptions {
+        pages: Some(3..=3),
+        kind: Some(Kind::Figure),
+        ..Default::default()
+    };
+    for q in ["SYNC7", "feedback"] {
+        let hits = lib.search(q, &filter).unwrap();
+        assert_eq!(hits.len(), 1, "{}", lib.markdown(d.id).unwrap());
+        let hit = &hits[0];
+        assert_eq!(hit.page, 3);
+        assert_eq!(hit.item_id.as_deref(), Some("#/pictures/0"));
+        let passage = lib.read(d.id, Read::Chunk(hit.chunk_id), 1024).unwrap();
+        assert!(
+            passage.text.contains("Feedback signals") && passage.text.contains("SYNC7"),
+            "{passage:?}"
+        );
+        let figure = lib.read(d.id, Read::Figure("0"), 1024).unwrap();
+        assert!(figure.text.contains("SYNC7"));
+        assert!(!hit.snippet.contains("<!-- image -->"));
+    }
+    assert!(
+        lib.search(
+            "SYNC7",
+            &SearchOptions {
+                pages: Some(1..=2),
+                ..Default::default()
+            }
+        )
+        .unwrap()
+        .is_empty()
+    );
+}
+
+#[test]
+fn conversion_export_failure_does_not_unwind_into_a_host() {
+    let tmp = Temp::new();
+    let lib = Library::create(tmp.file()).unwrap();
+    let original = format!("Field\n{}\n", "W".repeat(70_000));
+    // Some converter versions cannot render a cell with this formatting
+    // width. An error must leave no partial add. A successful export must
+    // retain the entire cell and its original bytes.
+    match lib.add_bytes(original.as_bytes(), "too-wide.csv", &Default::default()) {
+        Ok(info) => {
+            assert_eq!(lib.raw(info.id).unwrap(), original.as_bytes());
+            assert!(lib.markdown(info.id).unwrap().contains(&"W".repeat(70_000)));
+        }
+        Err(Error::Conversion(_)) => assert!(lib.list().unwrap().is_empty()),
+        Err(e) => panic!("unexpected failure: {e}"),
+    }
+}

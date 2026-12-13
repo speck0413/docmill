@@ -455,6 +455,7 @@ version = "0.2.1"
 dependencies = [
  "crc32fast",
  "docmill",
+ "lopdf",
  "miniz_oxide 0.9.1",
  "serde",
  "serde_json",

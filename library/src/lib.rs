@@ -9,6 +9,7 @@ mod chunk;
 mod disk;
 mod postings;
 mod search;
+mod snippet;
 mod storage;
 mod token;
 
@@ -257,7 +258,12 @@ impl Library {
         };
         let doc = docmill::convert_bytes(bytes, hint, &options)?;
         opts.check()?;
-        let (md, index) = doc.markdown_with_index();
+        // convert_bytes contains decoder unwinds, but exporting the graph
+        // is a separate public call. A malformed or very wide table must
+        // not unwind across the embedding boundary or publish a partial add.
+        let (md, index) =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| doc.markdown_with_index()))
+                .map_err(|_| docmill::Error::Parse("could not export Markdown and index".into()))?;
         drop(doc);
         opts.check()?;
         let info = DocumentInfo {
