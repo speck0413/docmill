@@ -412,3 +412,9 @@ as above, run
 DOCMILL_CORPUS="$(cd ../REFERENCE/corpus && pwd)" RAYON_NUM_THREADS=1 \
     cargo test --offline --locked --workspace --features full --release
 ```
+
+Other external checks are also optional and are skipped unless their
+roots are set: `DOCMILL_TRUTH` (real-page battery truth directory holding
+`cases.jsonl`), `DOCMILL_TRAIN_PDFS` (extra battery inputs),
+`DOCMILL_FINDINGS` (integration findings and stores) and
+`DOCMILL_ORIGINALS` (original HTML for the store comparison).

@@ -28,20 +28,15 @@ fn charset_and_bom_precedence() {
 
 #[test]
 fn integration_store_exact_when_available() {
-    let dir = |var: &str, path: &str| {
-        env::var_os(var)
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(env::var_os("HOME").unwrap_or_default()).join(path))
-    };
+    // Both trees are optional and only located through the environment.
     let suffix = "docs/php/manual/v8.4";
-    let originals = dir(
-        "DOCMILL_ORIGINALS",
-        ".local/share/docrag-bench/v4_originals",
-    )
-    .join(suffix);
-    let refs = dir("DOCMILL_FINDINGS", ".bt/docrag-findings-for-docmill")
-        .join("stores/docling/md")
-        .join(suffix);
+    let (Some(originals), Some(refs)) = (
+        env::var_os("DOCMILL_ORIGINALS").map(|p| PathBuf::from(p).join(suffix)),
+        env::var_os("DOCMILL_FINDINGS")
+            .map(|p| PathBuf::from(p).join("stores/docling/md").join(suffix)),
+    ) else {
+        return;
+    };
     if !refs.is_dir() || !originals.is_dir() {
         return;
     }

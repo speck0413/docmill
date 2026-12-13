@@ -75,13 +75,7 @@ fn truth_file() -> Option<PathBuf> {
     if let Some(dir) = env::var_os("DOCMILL_TRUTH") {
         return Some(PathBuf::from(dir).join("cases.jsonl"));
     }
-    [
-        PathBuf::from("/home/speck/.bt/docmill-battery-truth"),
-        sibling("docmill-battery-truth"),
-    ]
-    .into_iter()
-    .map(|p| p.join("cases.jsonl"))
-    .find(|p| p.is_file())
+    Some(sibling("docmill-battery-truth").join("cases.jsonl")).filter(|p| p.is_file())
 }
 fn real() -> Result<BTreeMap<String, Vec<Case>>> {
     let mut grouped: BTreeMap<String, Vec<Case>> = BTreeMap::new();
@@ -127,20 +121,17 @@ fn find(root: &Path, file: &str, depth: usize) -> Option<PathBuf> {
     None
 }
 fn source(name: &str) -> Option<PathBuf> {
+    // Optional roots come only from the environment; absent ones are skipped.
     [
-        env::var_os("DOCMILL_CORPUS").map_or_else(|| sibling("REFERENCE/corpus"), PathBuf::from),
-        env::var_os("DOCMILL_TRAIN_PDFS").map_or_else(
-            || PathBuf::from("/home/speck/.bt/docmill-train-pdfs"),
-            PathBuf::from,
+        Some(
+            env::var_os("DOCMILL_CORPUS")
+                .map_or_else(|| sibling("REFERENCE/corpus"), PathBuf::from),
         ),
-        env::var_os("DOCMILL_FINDINGS")
-            .map_or_else(
-                || PathBuf::from("/home/speck/.bt/docrag-findings-for-docmill"),
-                PathBuf::from,
-            )
-            .join("fixtures"),
+        env::var_os("DOCMILL_TRAIN_PDFS").map(PathBuf::from),
+        env::var_os("DOCMILL_FINDINGS").map(|p| PathBuf::from(p).join("fixtures")),
     ]
     .iter()
+    .flatten()
     .find_map(|root| find(root, name, 7))
 }
 type Observations = BTreeMap<usize, Page>;
