@@ -30,9 +30,21 @@ macro_rules! book {
         }
     };
 }
-book!(ads, "ti/ads1115/vA/ads1115.pdf", &[1, 6, 7, 12, 23, 42, 45]);
-book!(tmp, "ti/tmp102/vA/tmp102.pdf", &[1, 5, 7, 13, 16, 17]);
-book!(tps, "ti/tps22916/vD/tps22916.pdf", &[1, 8, 17, 22, 24, 27]);
+book!(
+    ads,
+    "ti/ads1115/vA/ads1115.pdf",
+    &[1, 6, 7, 12, 21, 22, 23, 24, 25, 27, 29, 31, 39, 42, 45]
+);
+book!(
+    tmp,
+    "ti/tmp102/vA/tmp102.pdf",
+    &[1, 3, 5, 7, 13, 14, 16, 17]
+);
+book!(
+    tps,
+    "ti/tps22916/vD/tps22916.pdf",
+    &[1, 3, 8, 15, 17, 20, 22, 24, 27]
+);
 book!(
     rp20,
     "rpi/rp2040/v1/rp2040-datasheet.pdf",
@@ -590,5 +602,158 @@ fn plot_below_a_centered_table_preserves_both() {
             .count(),
         2,
         "{labels:?}"
+    );
+}
+
+#[test]
+fn a_note_between_the_plot_and_its_title_is_a_footnote() {
+    let Some(d) = ads() else { return };
+    for (book, page, id) in [
+        (d, 21, "7-9"),
+        (d, 22, "7-10"),
+        (d, 22, "7-11"),
+        (d, 29, "9-2"),
+        (d, 31, "9-4"),
+        (tmp().unwrap(), 14, "6-3"),
+        (tmp().unwrap(), 14, "6-4"),
+    ] {
+        let key = format!("Figure {id}.");
+        let labels = book.labels(page, &key);
+        assert!(
+            !labels
+                .iter()
+                .any(|s| s.starts_with("NOTE:") || s.contains("The values of")),
+            "{id}: {labels:?}"
+        );
+        assert!(
+            labels.contains(&"SCL") && labels.contains(&"SDA"),
+            "{id}: {labels:?}"
+        );
+        let pics = book.items(page, "pictures");
+        let pic = pics
+            .iter()
+            .find(|p| book.caption(p).starts_with(&key))
+            .unwrap();
+        assert!(!pic["footnotes"].as_array().unwrap().is_empty(), "{key}");
+        assert!(book.items(page, "tables").is_empty(), "{key}");
+    }
+    let bits = d.labels(21, "Figure 7-9.");
+    for n in 0..16 {
+        assert!(bits.contains(&format!("D{n}").as_str()), "{bits:?}");
+    }
+    assert_eq!(
+        bits.iter().filter(|s| **s == "A1(1)").count(),
+        2,
+        "{bits:?}"
+    );
+    assert!(!bits.iter().any(|s| s.contains('¼')));
+    let packages = d.labels(31, "Figure 9-4.");
+    for pin in ["ADDR", "ALERT/RDY", "AIN0", "AIN1", "AIN2", "AIN3"] {
+        assert_eq!(
+            packages.iter().filter(|v| **v == pin).count(),
+            4,
+            "{pin}: {packages:?}"
+        );
+    }
+    for id in ["11-2", "11-3"] {
+        // No native labels are present in these two package drawings.
+        let labels = d.labels(39, &format!("Figure {id}."));
+        assert!(labels.is_empty(), "{labels:?}");
+    }
+}
+
+#[test]
+fn bit_grids_do_not_take_the_paragraph_above_them() {
+    let Some(d) = ads() else { return };
+    for (page, id, index) in [
+        (24, 1, 0),
+        (24, 2, 2),
+        (25, 3, 0),
+        (25, 4, 1),
+        (25, 5, 2),
+        (27, 6, 0),
+    ] {
+        let prefix = format!("Figure 8-{id}.");
+        let table = d.items(page, "tables")[index];
+        assert!(
+            d.caption(table).starts_with(&prefix),
+            "{prefix} {:?}",
+            d.caption(table)
+        );
+        let n = d
+            .items(page, "texts")
+            .iter()
+            .filter(|v| v["label"] == "caption" && v["text"].as_str().unwrap().starts_with(&prefix))
+            .count();
+        assert_eq!(n, 1, "{prefix}");
+    }
+    assert!(d.page(25).contains("## 8.1.3 "));
+    let conf = d.table(25, 2);
+    assert_eq!(conf[1][1..4], ["MUX[2:0]"; 3]);
+    assert_eq!(conf[1][4..7], ["PGA[2:0]"; 3]);
+    assert_eq!(conf[2][4..7], ["R/W-010b"; 3]);
+    assert_eq!(conf[4][..3], ["DR[2:0]"; 3]);
+    assert_eq!(conf[5][..3], ["R/W-100b"; 3]);
+}
+
+#[test]
+fn reflected_bitmap_units_keep_their_values() {
+    let Some(d) = ads() else { return };
+    let inputs = d.labels(29, "Figure 9-2.");
+    assert!(inputs.iter().any(|s| s.contains("0.1 µF")), "{inputs:?}");
+    let pullups = d.labels(31, "Figure 9-4.");
+    assert!(
+        pullups.iter().any(|s| s.contains("1-kΩ to 10-kΩ")),
+        "{pullups:?}"
+    );
+}
+
+#[test]
+fn chip_outlines_and_external_annotations_are_figure_text() {
+    let Some(d) = tmp() else { return };
+    let pinout = d.labels(3, "Figure 4-1.");
+    assert!(
+        pinout.contains(&"CBZ") && pinout.contains(&"ADD0"),
+        "{pinout:?}"
+    );
+    let d = tps().unwrap();
+    let layout = d.labels(20, "Figure 11-1.");
+    for text in [
+        "A1",
+        "A2",
+        "B1",
+        "B2",
+        "VIN",
+        "VOUT",
+        "To GPIO control",
+        "VIN Bypass Capacitor",
+        "VOUT Bypass Capacitor",
+        "VIA to Power Ground Plane",
+    ] {
+        assert!(layout.contains(&text), "{text}: {layout:?}");
+    }
+    assert!(
+        d.page(20).contains("PD(MAX) = (TJ(MAX) − TA)/RθJA (5)"),
+        "{}",
+        d.page(20)
+    );
+}
+
+#[test]
+fn edge_labels_cannot_steal_an_adjacent_caption() {
+    let Some(d) = tps() else { return };
+    let laser = d.labels(3, "Figure 5-1.");
+    let bump = d.labels(3, "Figure 5-2.");
+    assert!(laser.ends_with(&["2", "1"]), "{laser:?}");
+    assert!(bump.ends_with(&["1", "2"]), "{bump:?}");
+    let circuit = d.labels(15, "Figure 7-1.");
+    let waveform = d.labels(15, "Figure 7-2.");
+    assert!(
+        circuit.contains(&"CIN") && !circuit.contains(&"tON"),
+        "{circuit:?}"
+    );
+    assert!(
+        waveform.contains(&"tON") && waveform.contains(&"tOFF"),
+        "{waveform:?}"
     );
 }

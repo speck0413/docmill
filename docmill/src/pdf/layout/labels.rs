@@ -189,6 +189,30 @@ fn powers(rows: &mut [Vec<Part>], rules: &[Rect]) {
     }
 }
 
+// The producer sometimes paints a whole multi-line annotation, then
+// places a small subscript snugly against an earlier letter. Resolve
+// that pair before a neighbouring row of pin numbers can take the run.
+fn delayed_scripts(parts: impl Iterator<Item = Part>) -> Vec<Part> {
+    let mut result: Vec<Part> = vec![];
+    for p in parts {
+        if p.t.len() <= 6
+            && p.t.chars().all(char::is_uppercase)
+            && let Some(base) = result.iter_mut().rev().take(8).find(|a| {
+                a.t.len() == 1
+                    && a.t.starts_with(char::is_alphabetic)
+                    && (p.x - a.end).abs() < a.size * 0.08
+                    && p.size <= a.size * 0.8
+                    && (a.size * 0.18..a.size * 0.6).contains(&(p.y - a.y))
+            })
+        {
+            base.add(&p);
+        } else {
+            result.push(p)
+        }
+    }
+    result
+}
+
 pub(super) fn figure_labels(page: &Page, rect: Rect, rules: &[Rect]) -> LabelRows {
     let furniture = page
         .blocks
@@ -204,9 +228,8 @@ pub(super) fn figure_labels(page: &Page, rect: Rect, rules: &[Rect]) -> LabelRow
                 && figures::inside(rect, c.bbox)
                 && !furniture.iter().any(|&b| figures::inside(b, c.bbox))
         })
-        .map(Part::from)
-        .collect();
-    let mut lines = lines(parts);
+        .map(Part::from);
+    let mut lines = lines(delayed_scripts(parts));
     powers(&mut lines, rules);
     let mut rows = pairs::callouts(&lines).unwrap_or_else(|| assemble(lines));
     if let Some(cuts) = device_panels(&rows) {

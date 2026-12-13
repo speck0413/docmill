@@ -60,6 +60,45 @@ pub(super) fn note(t: &str) -> bool {
         .is_some_and(|(n, _)| n.parse::<u16>().is_ok())
 }
 
+// Producers put a note directly below a timing diagram, before its
+// numbered title. It is adjacent to the caption but outside the axes.
+pub(in crate::pdf) fn below_picture(page: &Page, cap: &Cell) -> Vec<(String, [f32; 4])> {
+    let y = cap.bbox[1];
+    let Some(start) = page
+        .cells
+        .iter()
+        .filter(|p| {
+            (p.text.trim().starts_with("NOTE:") || p.text.trim() == "A.")
+                && p.bbox[1] > y - 5. * cap.size
+                && p.bbox[3] < y
+                && p.size < cap.size
+                && p.bbox[0] < page.width * 0.35
+        })
+        .min_by(|a, b| a.bbox[1].total_cmp(&b.bbox[1]))
+    else {
+        return vec![];
+    };
+    let parts = page
+        .cells
+        .iter()
+        .filter(|p| !p.text.trim().is_empty() && p.bbox[1] >= start.bbox[1] - 1. && p.bbox[3] < y)
+        .map(Part::from)
+        .collect();
+    let mut notes = Vec::new();
+    for row in lines(parts) {
+        let text = flatten(&row);
+        let prefix = text.t.split_whitespace().next().unwrap_or("");
+        if !(matches!(prefix, "NOTE:" | "A." | "B." | "C." | "D.") || note(prefix))
+            || (text.x - start.bbox[0]).abs() > cap.size * 3.
+            || text.t.len() < 12
+        {
+            return vec![];
+        }
+        notes.push((text.t, [text.x, text.top, text.end, text.bottom]));
+    }
+    notes
+}
+
 // A note aligned with the last rule of a table is outside a plot
 // immediately below it. Its marker and body can be separate PDF runs.
 pub(in crate::pdf) fn table_note(c: &Canvas, p: &Cell) -> bool {

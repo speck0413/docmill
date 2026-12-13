@@ -12,7 +12,7 @@ type Candidates = Vec<(char, Shape)>;
 pub(in crate::pdf) type Cache = OnceCell<Candidates>;
 
 pub(in crate::pdf) struct Glyph {
-    pub value: char,
+    pub values: [Option<char>; 2],
     pub bounds: [f32; 4],
 }
 
@@ -109,6 +109,13 @@ fn candidates(doc: &Pdf) -> Candidates {
                 && !ch.is_whitespace()
                 && let Some(shape) = outline(&face, GlyphId::new(i))
             {
+                // These code points are distinct text but equivalent
+                // printed symbols. Count their outlines as one candidate.
+                let ch = match ch {
+                    'μ' => 'µ',
+                    'Ω' => 'Ω',
+                    v => v,
+                };
                 out.push((ch, shape));
                 if out.len() >= 2048 {
                     return out;
@@ -248,14 +255,13 @@ pub(super) fn glyphs(doc: &Pdf, f: &Dict, cache: &Cache) -> Option<HashMap<u32, 
             && let Some((bounds, shape)) = mask(st)
         {
             let refs = cache.get_or_init(|| candidates(doc));
-            // A box wholly below the origin is drawn in a reflected
-            // coordinate system. Compare the upright glyph.
-            let mut upright = shape;
-            if bounds[3] <= 0. {
-                upright.reverse()
-            }
-            if let Some(value) = identify(&upright, refs) {
-                out.insert(id, Glyph { value, bounds });
+            // A descender can cross the origin in either orientation.
+            // Select the correct one at paint time from the text matrix.
+            let mut opposite = shape;
+            opposite.reverse();
+            let values = [identify(&shape, refs), identify(&opposite, refs)];
+            if values.iter().any(Option::is_some) {
+                out.insert(id, Glyph { values, bounds });
             }
         }
         id = id.checked_add(1)?;

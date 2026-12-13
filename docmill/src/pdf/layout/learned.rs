@@ -287,6 +287,29 @@ pub(super) fn assemble(d: &mut Document, c: &mut Canvas, pdf: &RenderPdf, base: 
         return false;
     }
     let page = &c.page;
+    // Native caption boundaries are more specific than a detector
+    // region enclosing two figures or swallowing an intervening note.
+    let caps = page
+        .cells
+        .iter()
+        .filter(|p| figures::caption(p))
+        .collect::<Vec<_>>();
+    if caps
+        .iter()
+        .any(|p| figures::register(page, p) || figures::drawings::noted(c, p).is_some())
+        || caps.len() >= 2
+            && c.detected.iter().any(|r| {
+                post::LABELS[r.label] == Picture
+                    && caps.iter().any(|p| figures::inside(r.rect, p.bbox))
+                    && caps
+                        .iter()
+                        .filter(|p| p.bbox[3] > r.rect[1] && p.bbox[1] < r.rect[3] + 30.)
+                        .count()
+                        >= 2
+            })
+    {
+        return false;
+    }
     let mut visible = c.detected.clone();
     // On sparse charts, expand to the native stroke and axis-label bounds.
     // Do this before assignment to avoid emitting the axis title as a heading.
@@ -361,11 +384,36 @@ pub(super) fn assemble(d: &mut Document, c: &mut Canvas, pdf: &RenderPdf, base: 
             continue;
         }
         if let Some(j) = clusters.iter().position(|p| {
-            p.label == Picture
+            if p.label != Picture {
+                return false;
+            }
+            if post::coverage(r.rect, p.rect) > 0.4
                 && r.cells
                     .iter()
                     .all(|&k| figures::inside(p.rect, page.cells[k].bbox))
-                && post::coverage(r.rect, p.rect) > 0.4
+            {
+                return true;
+            }
+            // A cropped row of pin numbers or a credit can interrupt
+            // adjacency to the caption. Only accept a narrow fringe
+            // touching the image between the plot and its actual title.
+            let [l, _, u, b] = p.rect;
+            let [x, t, end, bot] = r.rect;
+            x >= l - 6.
+                && end <= u + 6.
+                && bot > b
+                && t <= b + 1.
+                && bot - b < 9.
+                && r.cells.iter().all(|&k| {
+                    let s = page.cells[k].text.trim();
+                    s.starts_with("Copyright ©")
+                        || s.len() <= 4 && s.chars().all(char::is_alphanumeric)
+                })
+                && caps.iter().any(|q| {
+                    let a = q.bbox;
+                    (l..=u).contains(&((a[0] + a[2]) * 0.5))
+                        && (0.0..q.size * 1.4).contains(&(a[1] - bot))
+                })
         }) {
             clusters[j].rect = figures::union(clusters[j].rect, clusters[i].rect);
             absorbed[i] = true;

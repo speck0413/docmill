@@ -14,7 +14,7 @@ pub(super) fn union(a: Rect, b: Rect) -> Rect {
         a[3].max(b[3]),
     ]
 }
-fn caption(c: &Cell) -> bool {
+pub(super) fn caption(c: &Cell) -> bool {
     ["Figure ", "Fig. "].iter().any(|s| {
         c.text.trim().strip_prefix(s).is_some_and(|v| {
             v.starts_with(char::is_numeric)
@@ -24,6 +24,33 @@ fn caption(c: &Cell) -> bool {
         })
     })
 }
+// A figure number can introduce a register grid below the title. Its
+// consecutive bit positions are much stronger evidence than marks above.
+pub(super) fn register(page: &Page, cap: &Cell) -> bool {
+    let mut bits = page
+        .cells
+        .iter()
+        .filter_map(|p| {
+            if !(0.0..cap.size * 1.5).contains(&(p.bbox[1] - cap.bbox[3])) {
+                return None;
+            }
+            Some((p.bbox, p.text.trim().parse::<u16>().ok()?))
+        })
+        .take(65)
+        .collect::<Vec<_>>();
+    bits.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]));
+    (4..=64).contains(&bits.len())
+        && bits
+            .windows(2)
+            .all(|w| (w[0].0[1] - w[1].0[1]).abs() < 1. && w[1].1.checked_add(1) == Some(w[0].1))
+}
+
+// Vertical package markings can have a larger em than the caption.
+fn upright_label(c: &Cell) -> bool {
+    let [l, t, r, b] = c.bbox;
+    (r - l - c.size).abs() < 0.1 && b - t > c.size * 1.1
+}
+
 fn locate(c: &Canvas, cap: &Cell) -> Option<Rect> {
     let [x, y, u, v] = cap.bbox;
     // Separate neighbouring plots before computing vertical connectivity.
@@ -91,7 +118,7 @@ fn locate(c: &Canvas, cap: &Cell) -> Option<Rect> {
             p.bbox[3] < y - 5.
                 && (layout::captions::numbered(&p.text)
                     || layout::captions::table_note(c, p)
-                    || p.size > cap.size + 2.
+                    || p.size > cap.size + 2. && !upright_label(p)
                     || p.text.len() > 75)
                 && p.bbox[2] > left
                 && p.bbox[0] < right
@@ -145,7 +172,7 @@ fn locate(c: &Canvas, cap: &Cell) -> Option<Rect> {
             && t >= floor
             && b < y
             && t >= area[1] - 12.
-            && p.size <= cap.size + 1.
+            && (p.size <= cap.size + 1. || upright_label(p))
             && r >= area[0] - 48.
             && l <= area[2] + 48.
         {
@@ -247,6 +274,7 @@ pub(super) fn extract(
     let mut out = vec![];
     let mut image = None;
     let mut regions = vec![];
+    let mut notes = vec![];
     let framed = panels.is_some();
     if let Some(plots) = panels {
         for (i, r) in plots {
@@ -255,7 +283,16 @@ pub(super) fn extract(
         }
     } else {
         for cap in c.page.cells.iter().filter(|p| caption(p)) {
-            if let Some(r) = locate(c, cap) {
+            if register(&c.page, cap) {
+                continue;
+            }
+            let rect = if let Some((r, annotation)) = drawings::noted(c, cap) {
+                notes.push((r, annotation));
+                Some(r)
+            } else {
+                locate(c, cap)
+            };
+            if let Some(r) = rect {
                 regions.push((Some(cap), r));
                 c.regions.push(r);
             }
@@ -327,6 +364,12 @@ pub(super) fn extract(
             }
         }
         out.push((order, d.image(Some(crop)), r));
+        if let Some(i) = notes.iter().position(|(b, _)| *b == r) {
+            for (note, rect) in notes.swap_remove(i).1 {
+                c.regions.push(rect);
+                out.push((order, Block::Footnote(note), rect));
+            }
+        }
         c.regions.push(r);
         c.pics.retain(|(p, _)| !inside(r, *p));
     }

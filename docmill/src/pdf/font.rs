@@ -82,6 +82,7 @@ fn symbol(byte: u8) -> Option<char> {
         0xa3 => Some('≤'),
         0xb3 => Some('≥'),
         0xb9 => Some('≠'),
+        0xbc => Some('…'),
         0xa5 => Some('∞'),
         _ => None,
     }
@@ -193,7 +194,7 @@ impl<'a> Font<'a> {
                 && !f.has(b"Encoding")
                 && !f.has(b"ToUnicode")
                 && name_of(f) == b"TrueType",
-            symbolic: name.rsplit('+').next() == Some("Symbol")
+            symbolic: matches!(name.rsplit('+').next(), Some("Symbol" | "SymbolMT"))
                 && !f.has(b"ToUnicode")
                 && (!f.has(b"Encoding")
                     || get(doc, f, b"Encoding")
@@ -217,7 +218,7 @@ impl<'a> Font<'a> {
             default,
         }
     }
-    pub fn glyph(&self, b: &[u8]) -> (usize, String, f32) {
+    pub fn glyph(&self, b: &[u8], reflected: bool) -> (usize, String, f32) {
         let mut n = if self.cid { 2.min(b.len()) } else { 1 };
         let mut mapped = None;
         if let Some(m) = &self.cmap {
@@ -238,6 +239,22 @@ impl<'a> Font<'a> {
                     BfString::String(s) => s,
                     BfString::Char(c @ '0'..='9') if self.raised.contains(&key) => {
                         SUPERSCRIPT[c as usize - '0' as usize].to_string()
+                    }
+                    // Some Identity-H subsets copy the ANSI code into
+                    // ToUnicode. Check the Symbol glyph and width too.
+                    BfString::Char('¼')
+                        if key == 125
+                            && self.name.ends_with("SymbolMT")
+                            && self.widths.get(&key) == Some(&1000.) =>
+                    {
+                        "…".into()
+                    }
+                    BfString::Char('-')
+                        if key == 16
+                            && self.name.ends_with("SymbolMT")
+                            && self.widths.get(&key) == Some(&549.) =>
+                    {
+                        "−".into()
                     }
                     // Windows Symbol often uses a private-use mapping
                     // even with ToUnicode. Other fonts keep their PUA.
@@ -265,7 +282,7 @@ impl<'a> Font<'a> {
                     None
                 }
             })
-            .or_else(|| self.masks.get(&id).map(|g| g.value.to_string()))
+            .or_else(|| self.masks.get(&id)?.values[usize::from(reflected)].map(|v| v.to_string()))
             .or_else(|| {
                 self.symbolic
                     .then(|| symbol(bytes[0]))?

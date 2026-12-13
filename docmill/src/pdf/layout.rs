@@ -1,6 +1,8 @@
 pub(super) mod captions;
 mod continuations;
+mod equations;
 mod labels;
+pub(super) use equations::equation_fractions;
 mod reading;
 use super::*;
 #[cfg(feature = "full")]
@@ -97,10 +99,14 @@ fn lines(parts: Vec<Part>) -> Vec<Vec<Part>> {
     let mut attached: Vec<Part> = Vec::with_capacity(parts.len());
     for p in parts {
         if let Some(prev) = attached.last_mut()
-            && prev.script(&p)
-            && (p.y - prev.y).abs() < prev.size * 0.65
-            && !prev.t.ends_with(char::is_whitespace)
-            && !p.t.starts_with(char::is_whitespace)
+            && (prev.script(&p)
+                && (p.y - prev.y).abs()
+                    < prev.size * if captions::note(&p.t) { 0.85 } else { 0.65 }
+                && !prev.t.ends_with(char::is_whitespace)
+                && !p.t.starts_with(char::is_whitespace)
+                || matches!(p.t.as_str(), "µ" | "Ω")
+                    && (prev.end - p.x).abs() < prev.size * 0.1
+                    && (p.y - prev.y).abs() < prev.size * 0.3)
         {
             prev.add(&p);
         } else {
@@ -173,8 +179,23 @@ fn expand_spans(
             .any(|[x, t, _, b]| (x - xs[j]).abs() < 1.5 && *t < y && *b > y)
     };
     let mut header = false;
+    // In register diagrams the bit row is fully divided, the field row
+    // is ruled by field and the access/reset row may have no dividers.
+    let bits = grid.len().is_multiple_of(3)
+        && grid.as_chunks::<3>().0.iter().all(|band| {
+            band[0].len() >= 4
+                && band[0].windows(2).all(|w| {
+                    w[0].parse::<u16>()
+                        .ok()
+                        .zip(w[1].parse::<u16>().ok())
+                        .is_some_and(|(a, b)| b.checked_add(1) == Some(a))
+                })
+        });
     for (i, row) in grid.iter_mut().enumerate() {
-        let y = (bounds[i] + bounds[i + 1]) * 0.5;
+        let mut y = (bounds[i] + bounds[i + 1]) * 0.5;
+        if bits && i % 3 == 2 && !(1..row.len()).any(|j| ruled(j, y)) {
+            y = (bounds[i - 1] + bounds[i]) * 0.5;
+        }
         let mut start = 0;
         for end in 1..=row.len() {
             if end < row.len() && !ruled(end, y) {
@@ -189,6 +210,7 @@ fn expand_spans(
             }
             let t = group.iter().find(|s| !s.is_empty()).unwrap().clone();
             if i == 0
+                || bits
                 || (t.chars().any(char::is_alphabetic)
                     && !t.chars().any(char::is_numeric)
                     && t.len() < 96
@@ -720,7 +742,8 @@ fn flow(rows: Vec<Vec<Part>>, base: f32, out: &mut Vec<Block>, bounds: &mut Vec<
         });
         let t = p.t.clone();
         let old = out.len();
-        let caption = captions::numbered(&p.t);
+        let caption = captions::numbered(&p.t)
+            && !(near && !p.bold && p.t.len() > 80 && matches!(out.last(), Some(Block::Text(_))));
         let subsection = p.t.split_once(' ').is_some_and(|(id, title)| {
             let id = id.trim_end_matches('.');
             id.matches('.').count() >= 2

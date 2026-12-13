@@ -126,12 +126,17 @@ impl<'a> Engine<'a> {
         };
         let tr = s.ctm.concat(*tm);
         let size = tr.0[2].hypot(tr.0[3]) * s.size.abs();
+        let [a, b, x, y, ..] = tr.0;
+        // Canvas coordinates have a downward y-axis.
+        let reflected = a * y - b * x > 0.;
         let mut width = 0.;
         let mut mask = None;
         let mut t = String::new();
         while !bytes.is_empty() {
-            let (n, v, w) = f.glyph(bytes);
-            if let Some(g) = f.masks.get(&u32::from(bytes[0])) {
+            let (n, v, w) = f.glyph(bytes, reflected);
+            if let Some(g) = f.masks.get(&u32::from(bytes[0]))
+                && g.values[usize::from(reflected)].is_some()
+            {
                 let [l, b, r, top] = g.bounds;
                 let rect = tr.rect(
                     width + l * s.size * s.scale,
@@ -655,13 +660,20 @@ pub fn read(out: &mut Document, data: &[u8], options: &Options) -> Result<()> {
     }
     let mut originals = vec![];
     for (i, c) in canvases.iter_mut().enumerate() {
-        if c.page
+        let math = c
+            .page
             .cells
             .iter()
-            .any(|c| c.font.to_ascii_lowercase().contains("math"))
-        {
+            .any(|c| c.font.to_ascii_lowercase().contains("math"));
+        let equation = c.page.cells.iter().any(|c| c.text == "=");
+        if math || equation {
             originals.push((i, c.page.cells.clone()));
-            text::fractions(&mut c.page.cells, &c.rules);
+            if equation {
+                layout::equation_fractions(&mut c.page.cells, &c.rules);
+            }
+            if math {
+                text::fractions(&mut c.page.cells, &c.rules);
+            }
         }
     }
     let pdf = RenderPdf::new(data.to_vec()).ok();

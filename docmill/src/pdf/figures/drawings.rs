@@ -41,6 +41,40 @@ fn ink(c: &Canvas, region: Rect) -> Option<Rect> {
         .reduce(union)
 }
 
+type LabelNotes = Vec<(String, Rect)>;
+
+/// Diagram ending in a note, with a printed caption below the note.
+/// The larger white space can otherwise break the stroke component.
+pub(in crate::pdf) fn noted(c: &Canvas, cap: &Cell) -> Option<(Rect, LabelNotes)> {
+    let notes = layout::captions::below_picture(&c.page, cap);
+    // Board layouts can end in a disconnected legend in larger
+    // type than the caption. Include it up to the last body line.
+    let legend = cap.text.trim_end().ends_with(" Layout");
+    let bottom = if legend {
+        cap.bbox[1]
+    } else {
+        notes.first()?.1[1]
+    };
+    let top = c
+        .page
+        .cells
+        .iter()
+        .filter(|p| {
+            p.bbox[3] < bottom
+                && (caption(p)
+                    || p.size >= 0.88 * cap.size
+                        && p.text.trim().len() >= if legend { 32 } else { 4 })
+        })
+        .map(|p| p.bbox[3])
+        .fold(c.page.height * 0.083, f32::max);
+    let area = ink(c, [0., top + 0.1, c.page.width, bottom - 0.1])?;
+    (area[3] - area[1] > 45.
+        && area[2] - area[0] > 75.
+        && bottom - area[3] < cap.size * 3.
+        && illustrated(c, area, 4))
+    .then_some((area, notes))
+}
+
 pub(in crate::pdf) fn schematic(title: &str) -> bool {
     let end = title.split_whitespace().next_back().unwrap_or("");
     title.len() <= 60
