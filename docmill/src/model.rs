@@ -53,6 +53,15 @@ fn props(run: &Run, item: &mut V) {
 fn text_item(label: &str, t: &str) -> V {
     json!({"label":label,"text":t,"orig":t,"prov":[]})
 }
+fn provenance(page: &Page, rect: [f32; 4], len: usize, pdf: bool) -> V {
+    let [l, t, r, b] = rect;
+    let (t, b, origin) = if pdf {
+        (page.height - t, page.height - b, "BOTTOMLEFT")
+    } else {
+        (t, b, "TOPLEFT")
+    };
+    json!([{"page_no":page.number,"bbox":{"l":l,"t":t,"r":r,"b":b,"coord_origin":origin},"charspan":[0,len]}])
+}
 impl DoclingDocument {
     fn push(&mut self, parent: &str, collection: &str, mut item: V) -> String {
         let path = format!(
@@ -151,7 +160,8 @@ impl DoclingDocument {
         }
         let mut lists: Vec<(String, String)> = vec![];
         let mut sections: Vec<(usize, String)> = vec![];
-        let mut caption = None;
+        let mut caption: Option<String> = None;
+        let mut owner: Option<String> = None;
         let mut starts = vec![];
         if page.furniture_prefix > 0 {
             for key in ["texts", "groups", "pictures", "tables"] {
@@ -200,6 +210,12 @@ impl DoclingDocument {
                     v
                 }
                 Block::Caption(t) => text_item("caption", t),
+                Block::Footnote(t) => {
+                    if let Some(path) = &owner {
+                        parent = path.clone()
+                    }
+                    text_item("footnote", t)
+                }
                 Block::Text(t) => text_item("text", t),
                 Block::Furniture(header, t) => {
                     let mut v = text_item(
@@ -225,6 +241,7 @@ impl DoclingDocument {
                 Block::Inline(r) => {
                     self.inline(&parent, r);
                     caption = None;
+                    owner = None;
                     lists.clear();
                     continue;
                 }
@@ -264,7 +281,7 @@ impl DoclingDocument {
                 }
                 _ => json!({"prov":[]}),
             };
-            if let Some(n) = page.number {
+            if page.number.is_some() {
                 let len = item["text"].as_str().unwrap_or("").chars().count();
                 let [l, t, r, bot] =
                     page.bounds
@@ -291,7 +308,7 @@ impl DoclingDocument {
                         }
                     }
                 }
-                item["prov"] = json!([{"page_no":n,"bbox":{"l":l,"t":t,"r":r,"b":bot,"coord_origin":"TOPLEFT"},"charspan":[0,len]}]);
+                item["prov"] = provenance(page, [l, t, r, bot], len, doc.kind == "pdf");
             }
             if !matches!(b, Block::List { .. } | Block::RichList(..)) {
                 lists.clear()
@@ -300,7 +317,7 @@ impl DoclingDocument {
                 b,
                 Block::Table(_) | Block::RichTable(..) | Block::Picture(_) | Block::MissingPicture
             );
-            if floating_block && let Some(c) = caption.take() {
+            if floating_block && let Some(c) = &caption {
                 item["captions"] = json!([{"$ref":c}])
             }
             let path = match b {
@@ -324,6 +341,47 @@ impl DoclingDocument {
                 }
                 _ => self.push(&parent, "texts", item),
             };
+            if floating_block {
+                owner = Some(path.clone());
+                if let Some(c) = caption.take() {
+                    // A caption is a child of its floating item, not a second body paragraph.
+                    self.0.pointer_mut(&parent[1..]).unwrap()["children"]
+                        .as_array_mut()
+                        .unwrap()
+                        .retain(|r| r["$ref"] != c);
+                    self.0.pointer_mut(&c[1..]).unwrap()["parent"] = json!({"$ref":path});
+                    self.0.pointer_mut(&path[1..]).unwrap()["children"]
+                        .as_array_mut()
+                        .unwrap()
+                        .insert(0, json!({"$ref":c}));
+                }
+                if doc.kind == "pdf"
+                    && matches!(b, Block::Picture(_))
+                    && let Some([l, t, r, b]) = page.bounds.get(idx).copied()
+                {
+                    for c in &page.cells {
+                        let [x, y, u, v] = c.bbox;
+                        if !c.text.trim().is_empty()
+                            && (l..=r).contains(&((x + u) * 0.5))
+                            && (t..=b).contains(&((y + v) * 0.5))
+                        {
+                            let mut child = text_item("text", c.text.trim());
+                            child["prov"] =
+                                provenance(page, c.bbox, c.text.trim().chars().count(), true);
+                            self.push(&path, "texts", child);
+                        }
+                    }
+                }
+            } else if matches!(b, Block::Footnote(_)) {
+                if let Some(ref owner) = owner {
+                    self.0.pointer_mut(&owner[1..]).unwrap()["footnotes"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"$ref":path}));
+                }
+            } else {
+                owner = None
+            }
             if let Some(r) = runs {
                 self.inline(&path, r);
             }

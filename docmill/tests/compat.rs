@@ -200,3 +200,43 @@ fn office_graphs() {
     }
     check(&root.join("corpus/docs"), &root.join("docling-raw"))
 }
+
+#[test]
+fn caption_has_one_owner() {
+    let d = docmill::parse(
+        "html",
+        b"<table><caption>Limits</caption><tr><th>A<tr><td>2</table>",
+    )
+    .unwrap();
+    let m = d.model(ImageMode::Placeholder);
+    let table = &m.0["tables"][0];
+    assert_eq!(table["captions"][0]["$ref"], "#/texts/0");
+    assert_eq!(table["children"][0], table["captions"][0]);
+    assert_eq!(m.0["texts"][0]["parent"]["$ref"], "#/tables/0");
+    assert_eq!(d.to_markdown().matches("Limits").count(), 1);
+}
+
+#[test]
+#[ignore = "converts every attachment twice, including full neural inference when enabled"]
+fn repeat_corpus() {
+    let root = reference();
+    if !root.exists() {
+        return;
+    }
+    let times: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("docling-raw/TIMES.json")).unwrap()).unwrap();
+    for name in times.as_object().unwrap().keys() {
+        let input = root.join("corpus/docs").join(name);
+        let first = convert(&input).unwrap();
+        let second = convert(&input).unwrap();
+        assert!(
+            first.markdown(ImageMode::Referenced) == second.markdown(ImageMode::Referenced),
+            "{name}"
+        );
+        assert!(first.to_markdown() == second.to_markdown(), "{name}");
+        assert_eq!(first.assets.len(), second.assets.len(), "{name}");
+        for (a, b) in first.assets.iter().zip(second.assets.iter()) {
+            assert!(a.path == b.path && a.png == b.png, "{name} {}", a.path)
+        }
+    }
+}

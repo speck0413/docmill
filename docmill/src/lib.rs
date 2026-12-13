@@ -77,6 +77,7 @@ pub enum Block {
     Heading(usize, String),
     Text(String),
     Caption(String),
+    Footnote(String),
     List {
         depth: usize,
         marker: String,

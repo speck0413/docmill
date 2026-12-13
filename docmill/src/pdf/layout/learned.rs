@@ -319,6 +319,7 @@ pub(super) fn assemble(d: &mut Document, c: &mut Canvas, pdf: &RenderPdf, base: 
                 blocks.push(match r.label {
                     Section => Block::Heading(2, t),
                     Caption => Block::Caption(t),
+                    Footnote => Block::Footnote(t),
                     List => {
                         let (m, v) = marker(&t).unwrap_or(("-", &t));
                         Block::List {
@@ -339,14 +340,21 @@ pub(super) fn assemble(d: &mut Document, c: &mut Canvas, pdf: &RenderPdf, base: 
             {
                 let body = text(page, note);
                 if !body.is_empty() {
-                    blocks.push(Block::Text(body));
+                    blocks.push(Block::Footnote(body));
                 }
                 skip[i + 1 + offset] = true;
             }
         }
+        let mut next_note = i + 1;
         for b in &blocks {
             bounds.push(if matches!(b, Block::Caption(_)) {
                 matched[i].map_or(r.rect, |j| clusters[j].rect)
+            } else if matches!(b, Block::Footnote(_))
+                && matches!(r.label, Picture | Table)
+                && next_note < clusters.len()
+            {
+                next_note += 1;
+                clusters[next_note - 1].rect
             } else {
                 r.rect
             });
