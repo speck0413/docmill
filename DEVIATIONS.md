@@ -1,0 +1,78 @@
+# Verified PDF differences
+
+This ledger records the cases where we prefer the native evidence over
+Docling's reading. The rest of the PDF mismatches in [EVAL.md](EVAL.md)
+are unresolved extraction differences. Do not assume that a mismatch is a
+correction. Page numbers count physical pages from one. Positions below
+are in points from the left or top of the page, available in
+`Document.pages[page - 1].cells`. Only short identifiers, units and
+measurements are given here.
+
+## Raised digits
+
+The following entries all compare Docling's `I 2 C` with the printed
+I²C, encoded as contiguous `I`, raised `2`, `C` glyph runs. The default
+emits the searchable identifier `I2C`. X gaps at both boundaries are at
+most 0.13 pt in the source triples. For example, on TMP102 page 1 the
+first run ends at 237.60, the 75% size digit runs from 237.60 to 241.77
+and the next run starts at 241.77. On ADS1115 page 1 the corresponding
+positions are 299.71 and 304.84. Spaces would split a single bus name.
+Counts refer to occurrences in the raw body, including tables. Additional
+labels inside illustrations are outside the Markdown comparison.
+
+| PDF | Page | Spaced occurrences |
+|---|---:|---:|
+| TMP102 | 1 | 2 |
+| TMP102 | 8 | 3 |
+| TMP102 | 12 | 1 |
+| TMP102 | 23 | 1 |
+| ADS1115 | 1 | 3 |
+| ADS1115 | 2 | 1 |
+| ADS1115 | 3 | 7 |
+| ADS1115 | 6 | 2 |
+| ADS1115 | 12 | 1 |
+| ADS1115 | 17 | 5 |
+| ADS1115 | 18 | 1 |
+| ADS1115 | 19 | 14 |
+| ADS1115 | 20 | 9 |
+| ADS1115 | 24 | 1 |
+| ADS1115 | 28 | 6 |
+| ADS1115 | 31 | 5 |
+| ADS1115 | 32 | 6 |
+| ADS1115 | 33 | 1 |
+| ADS1115 | 41 | 1 |
+
+For consumers that split runs, `--pdf-spacing docling` restores spaces
+around raised numeric runs between letters. The rule is geometric. It does
+not replace literal strings elsewhere in the document.
+
+## TMP102 page 4, section 5.1
+
+The raw header `MIN MAX` is a single column. The source has separate
+headings at x 437.18 and 482.44, ending at x 451.84 and 500.21.
+The numeric right edges repeat within 0.02 pt of those two positions.
+Docmill preserves the separate columns. A dash below denotes a blank.
+
+| Row y | Raw combined entry | PDF minimum | PDF maximum | Unit |
+|---:|---|---:|---:|---|
+| 134.25 | 4 | — | 4 | V |
+| 148.19 | -0.5 4 | -0.5 | 4 | V |
+| 162.14–179.75 | ((V+) + 0.3) and ≤ 4 | — | ((V+) + 0.3) and ≤ 4 | V |
+| 185.69 | -55 150 | -55 | 150 | °C |
+| 199.64 | 150 | — | 150 | °C |
+| 213.60 | -60 150 | -60 | 150 | °C |
+
+The extra column changes numeric indices. Use column names where possible.
+For exact legacy indexing, `docmill convert saved.json --from docling-json
+--image-export-mode placeholder -o out` uses the original graph, including
+its merged cells. This requires an existing Docling export. There is no
+PDF-only emulation of the upstream model's table mistakes.
+
+## TMP102 page 5, section 5.5
+
+The second accuracy row in Docling has a blank unit. The PDF places
+`°C` at x 530.51 and y 151.72, midway between conditions starting at
+y 144.75 and 158.70. Both rows share that unit and the accuracy label.
+The lower condition spans -40°C through 125°C, with typical ±1 and
+maximum ±3. Docmill repeats the shared label and unit in the second row.
+The same saved-graph option preserves the original blank.

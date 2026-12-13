@@ -223,20 +223,45 @@ fn repeat_corpus() {
     if !root.exists() {
         return;
     }
-    let times: serde_json::Value =
-        serde_json::from_slice(&fs::read(root.join("docling-raw/TIMES.json")).unwrap()).unwrap();
-    for name in times.as_object().unwrap().keys() {
-        let input = root.join("corpus/docs").join(name);
-        let first = convert(&input).unwrap();
-        let second = convert(&input).unwrap();
-        assert!(
-            first.markdown(ImageMode::Referenced) == second.markdown(ImageMode::Referenced),
-            "{name}"
-        );
-        assert!(first.to_markdown() == second.to_markdown(), "{name}");
-        assert_eq!(first.assets.len(), second.assets.len(), "{name}");
-        for (a, b) in first.assets.iter().zip(second.assets.iter()) {
-            assert!(a.path == b.path && a.png == b.png, "{name} {}", a.path)
+    fn walk(dir: &Path) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let input = entry.unwrap().path();
+            if input.is_dir() {
+                walk(&input);
+                continue;
+            }
+            let name = input.display().to_string();
+            if name.ends_with(".docling.md")
+                || !matches!(
+                    input.extension().and_then(|s| s.to_str()),
+                    Some(
+                        "pdf"
+                            | "docx"
+                            | "pptx"
+                            | "xlsx"
+                            | "html"
+                            | "htm"
+                            | "csv"
+                            | "md"
+                            | "markdown"
+                    )
+                )
+            {
+                continue;
+            }
+            eprintln!("Checking {name}");
+            let first = convert(&input).unwrap();
+            let second = convert(&input).unwrap();
+            assert!(
+                first.markdown(ImageMode::Referenced) == second.markdown(ImageMode::Referenced),
+                "{name}"
+            );
+            assert!(first.to_markdown() == second.to_markdown(), "{name}");
+            assert_eq!(first.assets.len(), second.assets.len(), "{name}");
+            for (a, b) in first.assets.iter().zip(second.assets.iter()) {
+                assert!(a.path == b.path && a.png == b.png, "{name} {}", a.path)
+            }
         }
     }
+    walk(&root.join("corpus/docs"))
 }

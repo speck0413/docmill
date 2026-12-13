@@ -1,48 +1,83 @@
 # docmill
 
-A Rust library and CLI for converting local attachments to Markdown and PNG
+A Rust library and CLI for converting local attachments to Markdown, JSON, text and PNG
 assets offline. The default PDF pipeline uses geometric layout heuristics.
 The optional full build adds neural layout and table recognition. See [the design](PLAN.md), [measurements](EVAL.md),
 [dependencies](DEPENDENCIES.md) and [attribution](NOTICE).
 
 ## Use
 
+Build from the locked offline cache with `cargo build --release --offline --locked`.
+Replace `docling FILE` with `docmill convert FILE`. The CLI accepts one local
+source and one output format per invocation.
+
 ```sh
-cargo build --release --offline --locked
-target/release/docmill convert input.pdf -o converted
-target/release/docmill eval ../REFERENCE/corpus -o EVAL.md
+target/release/docmill convert input.pdf --to md --image-export-mode placeholder -o converted
+target/release/docmill convert input.pdf --to json --image-export-mode referenced -o converted
+target/release/docmill convert input.pdf --to text -o converted
 ```
 
-The first command requires the locked crates in the Cargo cache. The executable
-needs no downloads, external model files or conversion tools. Use a fresh directory
-per attachment. The example writes `converted/input.md` and, when present,
-`converted/input_assets/image_000000.png` and subsequent files. Existing output
-files with the same names are replaced. Keep the original document for citations.
+| Option | Result |
+|---|---|
+| `--to md` (default) | `input.md` |
+| `--to json` | `input.json`, DoclingDocument 1.13.0 |
+| `--to text` | `input.txt`, plain text with lists and pipe tables |
+| `--image-export-mode embedded` (CLI default) | Data URIs in Markdown or JSON |
+| `--image-export-mode referenced` | `input_artifacts/image_000000_<sha256>.png` and subsequent files |
+| `--image-export-mode placeholder` | `<!-- image -->` in Markdown, picture nodes without image data in JSON |
+| `-o DIR` or `--output DIR` | Destination directory, current directory by default |
 
-For Prism, depend on the library at `docmill/`.
+The digest covers decoded pixels. An absolute output directory gives absolute
+image paths. Use a relative directory for portable references. Text ignores
+image mode. Use a fresh directory per attachment, as existing output files can
+be replaced. Keep the original for citations.
+
+`--pdf-spacing docling` separates raised digits in identifiers such as
+`I 2 C`. The default `native` uses the spacing of the PDF glyphs.
+See [verified differences](DEVIATIONS.md). PDF conversion can differ in
+layout and content. To serialize a previously converted Docling document,
+pass that graph explicitly as the input. The converter never looks for
+a saved graph alongside an attachment.
+
+```sh
+docmill convert saved.json --from docling-json --to md --image-export-mode placeholder -o out
+```
+
+Use an embedded-image JSON source to regenerate referenced assets. JSON
+replay never opens external image URLs or paths. Use trusted graphs of the
+supported schema version. The reader does not validate arbitrary JSON.
+
+## Rust library
 
 ```rust
-let document = docmill::convert(path)?;
-let markdown = document.to_markdown();
-for asset in &document.assets {
-    // Store asset.png under asset.path relative to the Markdown file.
-}
-for warning in &document.warnings {
-    eprintln!("{warning}");
-}
+let doc = docmill::convert(path)?;
+let graph = doc.model(docmill::ImageMode::Placeholder);
+let markdown = graph.markdown(docmill::ImageMode::Placeholder);
+let with_pages = graph.anchored(docmill::ImageMode::Placeholder);
+let text = graph.text();
+let json = graph.json();
 ```
+
+`doc.to_markdown()` uses placeholder mode, matching `export_to_markdown()`.
+`doc.write(dir)` writes referenced Markdown. Use `doc.save(dir, format, mode)`
+for the other exports. Markdown has no default page breaks or appended
+newline. The serializer walks the body's child references, skips furniture
+and resolves inline runs, captions, rich table cells and picture references.
+The JSON tree is accessible as `graph.0`. The repeated table grid is computed
+on JSON export. Use `table_cells` for edits.
 
 Use `docmill::parse("pdf", bytes)` for in-memory inputs. Only path-based
 conversion resolves local image references under the source's directory.
 Neither API fetches remote images. Both support PDF, DOCX, PPTX, XLSX,
 CSV, TSV, HTML and Markdown. Text formats expect UTF-8.
 
-PDF pages, slides and worksheets begin with `<!-- page: N -->` (one-based).
-`Page::name` holds the worksheet name. PDF cells use [left, top, right, bottom]
-boxes in points relative to the rotated crop box. The vertical extents are
-estimates based on the em size. Inspect `Page::no_text` and warnings for
-possible scans. An empty text layer can also indicate a blank page or an
-unsupported font. No OCR runs.
+`Page::number` identifies PDF pages, slides and worksheets starting at one.
+`Page::name` holds the worksheet name. Native PDF cells use left, top, right
+and bottom in points from the rotated crop box's upper left. JSON provenance
+uses the origin specified on each box, bottom left for PDFs. Vertical
+extents are estimates based on the em size. Inspect `Page::no_text` and
+warnings for possible scans. An empty text layer may also indicate a blank
+page or an unsupported font. No OCR runs.
 
 ## PDF rendering and layout
 
@@ -50,8 +85,8 @@ Use `docmill::render_page(bytes, 1, 2.0)?` to render the first PDF page
 as an RGB image at 144 dpi. The background is white. The renderer limits
 each dimension to 16,000 pixels and the output to 32 million pixels.
 Figure crops combine text, vector graphics and images. Captions precede
-the image and native labels follow it as a searchable quote when available.
-The cells remain accessible on the page.
+the image. The JSON picture subtree and native page cells retain labels
+without adding extra paragraphs to Markdown.
 
 The two builds share the API and CLI. No model directory is needed for
 the default. To build the full version, point DOCMILL_MODELS at the
@@ -68,7 +103,7 @@ library dependency. Use release mode for CPU inference.
 ```sh
 export DOCMILL_MODELS="$(cd ../MODELS && pwd)"
 cargo build --release --locked --offline --features full --target x86_64-unknown-linux-musl
-RAYON_NUM_THREADS=1 target/x86_64-unknown-linux-musl/release/docmill eval ../REFERENCE/corpus -o full.md
+RAYON_NUM_THREADS=1 target/x86_64-unknown-linux-musl/release/docmill eval ../REFERENCE -o full.md
 ```
 
 The full build uses a process-wide worker pool. Set `DOCMILL_PAGES`
@@ -100,21 +135,20 @@ linker. The MSVC build needs the Windows SDK and static CRT at build time.
 The target settings in `.cargo/config.toml` request static runtime linkage.
 The Windows executable uses the operating system's own DLLs.
 
-Default tests generate tiny original inputs. Evaluation recursively pairs originals
-with sibling `<stem>.docling.md` files. It parses GFM, ignores image labels,
-link destinations and markup, normalizes Unicode (NFKC), lowercases and
-compares multisets with Dice overlap, 200 × intersection / combined size.
-Text uses consecutive alphanumeric word pairs with a start sentinel. This
-captures local ordering but may miss large block moves. Ordered uses
-longest common token subsequences within matching page numbers. Sum those
-lengths and divide twice that sum by the total token count on both sides.
-An unpaginated input uses one sequence. Cell scores use
-nonempty normalized strings with whitespace collapsed. Position adds exact
-page, table ordinal, row and column, so one missed table can shift later
-matches. The same-page figure score sums the smaller figure count on each page across
-the file. It measures placement without checking crop content. Times cover
-conversion before serialization and scoring. Each eval run reports the
-active build. EVAL.md joins the two runs by input file.
+Tests use generated examples and look for a sibling `../REFERENCE` directory.
+If available, they check the version lock, compare both Markdown modes for
+non-PDF inputs and reserialize upstream graphs independently of extraction.
+The extra determinism check runs each source twice and compares both
+Markdown modes and all emitted PNGs. Run it with
+
+```sh
+cargo test --release --offline --test compat repeat_corpus -- --ignored
+target/release/docmill eval ../REFERENCE -o default.md
+```
+
+Evaluation reads originals from `corpus/docs` and raw exports from
+`docling-raw` under the given root. Each run reports the active build.
+[EVAL.md](EVAL.md) joins the two runs and describes the metrics.
 
 ## Current limits
 
