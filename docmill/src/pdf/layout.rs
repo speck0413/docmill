@@ -687,6 +687,24 @@ fn flow(rows: Vec<Vec<Part>>, base: f32, out: &mut Vec<Block>, bounds: &mut Vec<
                 continue;
             }
         }
+        // Separate identifiers printed on the opposite side of a plate
+        // from its heading, even when the baselines coincide.
+        if row.len() == 2
+            && row[0].bold
+            && row[1].bold
+            && row[0].size >= base
+            && row[1].x - row[0].end > base * 8.
+            && row[0].t.chars().any(|c| c.is_ascii_digit())
+            && row[0].t.chars().all(|c| c.is_alphanumeric() || c == '-')
+        {
+            for part in row {
+                out.push(Block::Text(sanitize(&part.t)));
+                bounds.push([part.x, part.top, part.end, part.bottom]);
+            }
+            i += 1;
+            prev = None;
+            continue;
+        }
         let p = flatten(row);
         i += 1;
         let near = prev.as_ref().is_some_and(|q| {
@@ -704,10 +722,17 @@ fn flow(rows: Vec<Vec<Part>>, base: f32, out: &mut Vec<Block>, bounds: &mut Vec<
         let t = p.t.clone();
         let old = out.len();
         let caption = captions::numbered(&p.t);
+        let subsection = p.t.split_once(' ').is_some_and(|(id, title)| {
+            let id = id.trim_end_matches('.');
+            id.matches('.').count() >= 2
+                && id.split('.').all(|v| v.parse::<u16>().is_ok())
+                && title.starts_with(char::is_alphabetic)
+        });
         let heading = !p.t.contains(".....")
             && (p.size > base * 1.32
                 || p.bold
                     && (p.size > base * 1.08
+                        || subsection && p.size >= base * 0.85
                         || p.size >= base * 0.98
                             && p.t.len() < 90
                             && p.t.chars().any(char::is_alphabetic)

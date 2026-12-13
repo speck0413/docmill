@@ -489,3 +489,29 @@ fn diagram_keys_retain_their_associations_and_exclude_running_logos() {
     }
     assert!(!d.page(22).trim_end().ends_with("Introduction"));
 }
+
+#[test]
+fn distinguish_small_sections_addendum_titles_and_notes() {
+    let (Some(t), Some(p), Some(a)) = (tmp(), tps(), ads()) else {
+        return;
+    };
+    assert!(t.page(16).contains("## 6.4.5.2 Interrupt Mode"));
+    for id in 1..=3 {
+        assert!(t.page(17).contains(&format!("## 6.5.3.{id} ")));
+    }
+    assert!(!p.page(17).contains("## Where"));
+    assert!(p.page(1).contains("0.5-mm height"));
+    let outline = p.page(24);
+    assert!(outline.contains("YFP0004") && !outline.contains("YFP0004 DSBGA"));
+    for (doc, page, date) in [(a, 42, "14-Oct-2025"), (p, 27, "9-Nov-2025")] {
+        let md = doc.page(page);
+        assert!(md.contains("## PACKAGE OPTION ADDENDUM"));
+        assert!(md.contains(date));
+    }
+    let md = a.page(45);
+    assert!(
+        md.find("PACKAGE MATERIALS INFORMATION").unwrap()
+            < md.find("TAPE AND REEL INFORMATION").unwrap()
+    );
+    assert!(md.contains("*All dimensions are nominal") && !md.contains("## *All dimensions"));
+}

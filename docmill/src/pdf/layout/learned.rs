@@ -47,6 +47,38 @@ pub(super) fn running_text(page: &mut Page, running: impl Fn(&Cell, f32) -> bool
     }
 }
 
+// Standalone addenda can start with a large title above a publication
+// date, beside a logo. Keep that group ahead of the body columns.
+fn page_title(clusters: &mut Vec<Cluster>, page: &Page, base: f32) -> Option<Cluster> {
+    let i = clusters.iter().position(|c| {
+        matches!(c.label, Header | Section | Title)
+            && c.rect[3] < page.height * 0.065
+            && c.cells.iter().any(|&i| {
+                let p = Part::from(&page.cells[i]);
+                p.bold
+                    && p.size > base * 1.2
+                    && p.t.trim().contains(' ')
+                    && p.t.contains(char::is_uppercase)
+                    && !p.t.contains(char::is_lowercase)
+            })
+    })?;
+    let mut title = clusters.remove(i);
+    title.label = Section;
+    for c in clusters
+        .iter_mut()
+        .filter(|c| c.label == Header && c.rect[1] > title.rect[3])
+    {
+        let t = text(page, c);
+        if t.len() <= 16
+            && t.chars().filter(char::is_ascii_digit).count() >= 6
+            && t.matches(['-', '/']).count() == 2
+        {
+            c.label = Text;
+        }
+    }
+    Some(title)
+}
+
 fn arrange(clusters: &mut Vec<Cluster>, page: &Page, rules: &[Rect]) {
     clusters.retain(|c| !matches!(c.label, Header | Footer | Form | KeyValue));
     let rects = clusters.iter().map(|r| r.rect).collect::<Vec<_>>();
@@ -344,12 +376,16 @@ pub(super) fn assemble(d: &mut Document, c: &mut Canvas, pdf: &RenderPdf, base: 
     {
         return false;
     }
+    let title = page_title(&mut clusters, page, base);
     let furniture = clusters
         .iter()
         .filter(|r| matches!(r.label, Header | Footer))
         .map(|r| (Block::Furniture(r.label == Header, text(page, r)), r.rect))
         .collect::<Vec<_>>();
     arrange(&mut clusters, page, &c.rules);
+    if let Some(title) = title {
+        clusters.insert(0, title);
+    }
     let matched = captions(&clusters);
     let mut skip = vec![false; clusters.len()];
     for &i in matched.iter().flatten() {
@@ -401,6 +437,15 @@ pub(super) fn assemble(d: &mut Document, c: &mut Canvas, pdf: &RenderPdf, base: 
                     continue;
                 }
                 blocks.push(match r.label {
+                    Section if t.starts_with('*') && t.len() > 1 && !t.ends_with('*') => {
+                        Block::Footnote(t)
+                    }
+                    Section
+                        if t.eq_ignore_ascii_case("where")
+                            && matches!(items.last(), Some(Block::Text(eq)) if eq.contains('=')) =>
+                    {
+                        Block::Text(t)
+                    }
                     Section => Block::Heading(2, t),
                     Caption => Block::Caption(t),
                     Footnote => Block::Footnote(t),
