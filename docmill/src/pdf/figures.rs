@@ -49,12 +49,85 @@ pub(super) fn register(page: &Page, cap: &Cell) -> bool {
             .all(|w| (w[0].0[1] - w[1].0[1]).abs() < 1. && w[1].1.checked_add(1) == Some(w[0].1))
 }
 
+/// Mark the cells that belong to a line of running text, a caption or a
+/// numbered heading. Justified prose can arrive one word per cell; a label
+/// next to a drawing cannot be told from such a word without its line.
+pub(super) fn prose(page: &Page) -> Vec<bool> {
+    let mut order = (0..page.cells.len())
+        .filter(|&i| !upright_label(&page.cells[i]) && !page.cells[i].text.trim().is_empty())
+        .collect::<Vec<_>>();
+    order.sort_by(|&a, &b| {
+        let (p, q) = (&page.cells[a].bbox, &page.cells[b].bbox);
+        p[1].total_cmp(&q[1]).then(p[0].total_cmp(&q[0]))
+    });
+    let mut out = vec![false; page.cells.len()];
+    let mut used = vec![false; order.len()];
+    for k in 0..order.len() {
+        if used[k] {
+            continue;
+        }
+        used[k] = true;
+        let first = &page.cells[order[k]];
+        let mut line = vec![order[k]];
+        let mut right = first.bbox[2];
+        let mut chars = first.text.trim().chars().count();
+        loop {
+            // The nearest unused cell to the right on the same baseline.
+            let next = (k + 1..order.len())
+                .take_while(|&j| page.cells[order[j]].bbox[1] - first.bbox[1] < first.size * 0.4)
+                .filter(|&j| {
+                    let p = &page.cells[order[j]];
+                    !used[j]
+                        && (p.bbox[1] - first.bbox[1]).abs() < first.size * 0.4
+                        && (p.size - first.size).abs() < first.size * 0.25
+                        && p.bbox[0] > right - first.size * 0.5
+                })
+                .min_by(|&a, &b| {
+                    page.cells[order[a]].bbox[0].total_cmp(&page.cells[order[b]].bbox[0])
+                });
+            let Some(j) = next else { break };
+            let p = &page.cells[order[j]];
+            if p.bbox[0] - right > first.size * 1.6 {
+                break;
+            }
+            used[j] = true;
+            line.push(order[j]);
+            right = p.bbox[2];
+            chars += 1 + p.text.trim().chars().count();
+        }
+        // A caption set word by word, or a numbered section heading such
+        // as "8.2.2 Detailed Design", is not a label either.
+        let text = line
+            .iter()
+            .map(|&i| page.cells[i].text.trim())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut words = text.split_whitespace();
+        let (n, word) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
+        let titled = matches!(n, "Figure" | "Fig." | "图") && word.starts_with(char::is_numeric);
+        let heading = chars >= 12
+            && n.contains('.')
+            && n.starts_with(|c: char| c.is_ascii_digit())
+            && n.split('.').all(|d| d.chars().all(|c| c.is_ascii_digit()))
+            && word.starts_with(char::is_uppercase)
+            && word.chars().filter(|c| c.is_lowercase()).count() >= 3;
+        if titled || heading || chars > 45 && line.len() >= 2 {
+            for i in line {
+                out[i] = true;
+            }
+        }
+    }
+    out
+}
+
 // Vertical package markings can have a larger em than the caption.
 fn upright_label(c: &Cell) -> bool {
     let [l, t, r, b] = c.bbox;
     (r - l - c.size).abs() < 0.1 && b - t > c.size * 1.1
 }
 
+/// Largest blank band between two parts of one drawing above its caption.
+const GAP: f32 = 48.;
 fn locate(c: &Canvas, cap: &Cell) -> Option<Rect> {
     let [x, y, u, v] = cap.bbox;
     // Separate neighbouring plots before computing vertical connectivity.
@@ -114,20 +187,23 @@ fn locate(c: &Canvas, cap: &Cell) -> Option<Rect> {
     } else {
         (mid, c.page.width)
     };
+    let prose = prose(&c.page);
     let floor = c
         .page
         .cells
         .iter()
-        .filter(|p| {
+        .enumerate()
+        .filter(|&(k, p)| {
             p.bbox[3] < y - 5.
-                && (layout::captions::numbered(&p.text)
+                && (prose[k]
+                    || layout::captions::numbered(&p.text)
                     || layout::captions::table_note(c, p)
                     || p.size > cap.size + 2. && !upright_label(p)
                     || p.text.len() > 75)
                 && p.bbox[2] > left
                 && p.bbox[0] < right
         })
-        .map(|p| p.bbox[3])
+        .map(|(_, p)| p.bbox[3])
         .fold(0., f32::max);
     let mut marks: Vec<_> = c
         .marks
@@ -148,7 +224,11 @@ fn locate(c: &Canvas, cap: &Cell) -> Option<Rect> {
         return None;
     }
     for r in marks {
-        if area[1] - r[3] > 20. {
+        // Separate parts of one drawing can be further apart than its
+        // lines are from a page divider. Running text already set the
+        // floor; a lone rule beyond a wide gap still ends the drawing.
+        let gap = area[1] - r[3];
+        if gap > GAP || gap > 20. && r[3] - r[1] < 1.5 {
             break;
         }
         area = union(area, r);

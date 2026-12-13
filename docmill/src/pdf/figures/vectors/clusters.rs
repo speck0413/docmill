@@ -86,10 +86,12 @@ fn evidence(c: &Canvas, band: Band) -> bool {
 fn labels(c: &Canvas, b: Rect, standalone: bool) -> Rect {
     let [l, t, r, v] = b;
     let mut rect = b;
-    for cell in &c.page.cells {
+    let prose = prose(&c.page);
+    for (k, cell) in c.page.cells.iter().enumerate() {
         let [x, y, u, z] = cell.bbox;
         let vertical = upright_label(cell);
-        if y < c.page.height * 0.075
+        if prose[k] && !inside(b, cell.bbox)
+            || y < c.page.height * 0.075
             || y > c.page.height * 0.94
             || cell.text.trim().is_empty()
             || caption(cell)

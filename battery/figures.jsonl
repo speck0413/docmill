@@ -16,6 +16,10 @@
 {"file":"C1849472.pdf","page":22,"split":"train","drawings":[{"name":"transient schematic 1","box":[145.3,186.5,466.0,386.8]},{"name":"transient schematic 2","box":[125.0,494.8,486.3,703.0]}]}
 {"file":"C1849472.pdf","page":23,"split":"train","drawings":[{"name":"input filter schematic","box":[130.9,204.2,479.8,451.6]}]}
 {"file":"C1849472.pdf","page":25,"split":"train","drawings":[{"name":"window comparator","box":[140.1,115.9,471.3,397.3]}]}
+{"file":"C1849472.pdf","page":26,"split":"train","drawings":[{"name":"bidirectional operation plot","box":[200.9,413.7,411.1,549.2]}]}
+{"file":"C1849472.pdf","page":27,"split":"train","drawings":[{"name":"solenoid sensing schematic","box":[103.4,99.5,507.3,422.2]}]}
+{"file":"C1849472.pdf","page":29,"split":"train","drawings":[{"name":"application curve","box":[191.8,98.8,420.2,261.2]}]}
+{"file":"C1849472.pdf","page":30,"split":"train","drawings":[{"name":"layout DSG","box":[97.5,206.8,513.8,400.6]},{"name":"layout DGS","box":[97.5,437.2,513.8,665.0]}]}
 {"file":"C7440.pdf","page":7,"split":"train","drawings":[{"name":"block diagram","box":[85.1,174.8,545.2,522.3],"alt_boxes":[[85.1,174.1,506.6,523.0]]}]}
 {"file":"C7440.pdf","page":8,"split":"train","drawings":[{"name":"pin map HVSON10","box":[79.9,219.3,259.9,361.3]},{"name":"pin map SO8","box":[351.5,282.8,488.3,360.7]},{"name":"pin map TSSOP8","box":[189.8,398.0,368.5,479.8]}]}
 {"file":"C7440.pdf","page":12,"split":"train","drawings":[{"name":"interrupt scheme","box":[77.9,485.0,513.8,661.7],"alt_boxes":[[50.4,480.4,544.6,695.8]]}]}
@@ -34,6 +38,8 @@
 {"file":"C7440.pdf","page":35,"split":"train","drawings":[{"name":"i2c timing waveforms","box":[110.0,119.8,485.0,313.5],"alt_boxes":[[50.4,119.8,543.3,329.9]]}]}
 {"file":"C7440.pdf","page":36,"split":"train","drawings":[{"name":"application diagram","box":[146.0,175.4,444.4,426.1],"alt_boxes":[[49.7,170.2,543.9,442.5]]}]}
 {"file":"C7440.pdf","page":37,"split":"train","drawings":[{"name":"package outline sheet","box":[57.6,165.6,534.1,734.4],"alt_boxes":[[104.7,191.1,485.0,656.5]]}]}
+{"file":"C7440.pdf","page":38,"split":"train","drawings":[{"name":"package outline sheet","box":[55.6,125.7,532.8,708.2]}]}
+{"file":"C7440.pdf","page":39,"split":"train","drawings":[{"name":"package outline sheet","box":[55.6,125.7,532.8,708.2]}]}
 {"file":"C7440.pdf","page":42,"split":"train","drawings":[{"name":"reflow profile","box":[136.8,477.8,454.9,680.1],"alt_boxes":[[49.7,477.8,541.3,695.1]]}]}
 {"file":"C14996.pdf","page":2,"split":"train","drawings":[{"name":"plot grid 6","box":[43.2,158.4,539.3,771.7],"panels":[[43.2,159.7,246.8,309.6],[333.8,158.4,539.3,305.7],[43.9,388.8,250.7,536.7],[331.2,385.5,538.7,536.7],[43.9,619.9,251.3,767.8],[329.9,620.5,538.7,771.7]]}]}
 {"file":"C14996.pdf","page":3,"split":"train","drawings":[{"name":"packing drawing","box":[32.1,118.5,310.9,279.5]},{"name":"pad layout","box":[58.9,493.5,211.4,570.8]}]}

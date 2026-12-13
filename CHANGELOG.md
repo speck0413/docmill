@@ -4,6 +4,10 @@
 
 ### Fixed
 
+- Default build: a drawing's crop no longer takes in neighbouring body
+  text, captions or numbered headings that are set one word per run, and
+  a caption's drawing is recovered across wider blank bands between its
+  parts, bounded by the running text above it.
 - A body line at the top of a page is no longer dropped as a running head
   when its words, set as separate runs, also occur at that height on
   other pages. This also keeps contents entries on contents pages.
