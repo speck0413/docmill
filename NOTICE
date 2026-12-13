@@ -14,6 +14,7 @@ The unmodified model.safetensors embedded in full has SHA-256
 The Rust inference port follows the RT-DETRv2 and RT-DETR ResNet
 implementations in Hugging Face Transformers (Apache License 2.0),
 Copyright 2025 Baidu Inc and The HuggingFace Inc. team.
+Copyright 2024 Microsoft Research, Inc. and The HuggingFace Inc. team. All rights reserved.
 Changes include fixed-shape CPU inference, folded normalization, channels-last
 convolutions and Rust bilinear deformable attention sampling.
 TableFormer (docling-models, CDLA-Permissive-2.0) is not distributed here.
