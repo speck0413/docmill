@@ -9,7 +9,7 @@ use pdf::Plate;
 use std::fmt::Write;
 
 pub const BOOKS: usize = 32;
-pub const PAGES: usize = 18;
+pub const PAGES: usize = 19;
 pub const TRAIN: usize = 24;
 pub const SEED: u64 = 0x6b71_5ca2_a311_94e8;
 
@@ -243,6 +243,10 @@ pub fn book(index: usize) -> (Vec<u8>, Vec<Case>) {
                 prose(&mut p, &mut r);
                 "prose"
             }
+            18 => {
+                signs(&mut p, &mut r);
+                "subset-signs"
+            }
             _ => unreachable!(),
         };
         p.finish(&file, cat);
@@ -264,4 +268,22 @@ pub fn undecodable() -> Vec<u8> {
         ))
     }
     pdf::write(&[p], 0)
+}
+
+// The embedded subset has neither ToUnicode nor a font cmap for these
+// mathematical operators. A replacement glyph would change the quantities.
+fn signs(p: &mut Plate, r: &mut Rng) {
+    p.text("B", 13., 52., 112., "Operating range");
+    for (i, sign) in ["−", "±", "+", "×", "<", ">", "≤", "≥"].iter().enumerate() {
+        let x = r.range(110., 200.);
+        let y = 174. + 32. * i as f32;
+        let t = format!("{} V", 1 + r.int(96));
+        p.raw(&format!(
+            "BT /Broken 12 Tf 1 0 0 -1 {x:.2} {y} Tm <{:04X}> Tj ET",
+            420 + i
+        ));
+        p.text("H", 12., x + 12., y, &t);
+        p.case.must.push(format!("{sign}{t}"));
+    }
+    p.case.no_figures = true;
 }

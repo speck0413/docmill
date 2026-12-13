@@ -161,6 +161,7 @@ impl<'a> Decoder<'a> {
                 inverse.entry(gid.to_u32()).or_insert(ch);
             }
         }
+        signs::supplement(&face, &mut inverse);
         match get(self.doc, self.metrics, b"CIDToGIDMap") {
             None | Some(Obj::Name(_)) => Some(inverse),
             Some(mapping) => {

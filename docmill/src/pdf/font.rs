@@ -1,6 +1,7 @@
 use super::*;
 pub(super) mod bitmap;
 pub(super) mod cid;
+mod signs;
 use hayro_cmap::{BfString, CMap};
 use lopdf::Encoding;
 use skrifa::{

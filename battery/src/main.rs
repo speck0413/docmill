@@ -307,3 +307,14 @@ fn unreadable_subset_is_never_a_silent_success() {
         .to_string();
     assert!(e.contains("page 1") && e.contains("glyph"), "{e}");
 }
+
+#[cfg(test)]
+#[test]
+fn subset_signs_are_distinct_and_stay_with_the_number() {
+    let (bytes, cases) = generate::book(0);
+    let c = cases.iter().find(|c| c.category == "subset-signs").unwrap();
+    let doc = convert_bytes(&bytes, "math.pdf", &Options::default()).unwrap();
+    let p = pages(&doc, &BTreeSet::from([c.page]));
+    let (s, miss) = score(c, p.get(&c.page));
+    assert_eq!(s.text.hit, s.text.total, "{miss:?}");
+}
