@@ -234,6 +234,7 @@ fn per_device_diagrams_and_multiline_register_names() {
     };
     for (i, part) in [(1, "ADS1115"), (2, "ADS1114"), (3, "ADS1113")] {
         let labels = d.labels(12, &format!("Figure 7-{i}."));
+        assert!(labels.contains(&"16-Bit ΔΣ ADC"), "{labels:?}");
         assert!(
             labels.contains(&part)
                 && labels.contains(&"GND")
@@ -279,6 +280,7 @@ fn schematics_are_separate_from_feature_lists_and_footnotes() {
             for (i, part) in ["ADS1113", "ADS1114", "ADS1115"].into_iter().enumerate() {
                 let panel = panels.next().unwrap();
                 assert!(panel.contains(&part), "{panel:?}");
+                assert!(panel.contains(&"16-Bit ΔΣ ADC"), "{panel:?}");
                 assert_eq!(
                     panel.iter().filter(|s| s.starts_with("AIN")).count(),
                     if i == 2 { 4 } else { 2 }

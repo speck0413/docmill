@@ -409,6 +409,7 @@ dependencies = [
 name = "docmill"
 version = "0.1.0"
 dependencies = [
+ "ab_glyph_rasterizer",
  "anyhow",
  "base64",
  "candle-core",

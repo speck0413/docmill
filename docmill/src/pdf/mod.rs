@@ -96,6 +96,7 @@ struct State {
 struct Engine<'a> {
     doc: &'a Pdf,
     fonts: HashMap<usize, Font<'a>>,
+    references: font::bitmap::Cache,
     output: &'a mut Document,
 }
 #[derive(Default)]
@@ -123,16 +124,28 @@ impl<'a> Engine<'a> {
         let tr = s.ctm.concat(*tm);
         let size = tr.0[2].hypot(tr.0[3]) * s.size.abs();
         let mut width = 0.;
+        let mut mask = None;
         let mut t = String::new();
         while !bytes.is_empty() {
             let (n, v, w) = f.glyph(bytes);
+            if let Some(g) = f.masks.get(&u32::from(bytes[0])) {
+                let [l, b, r, top] = g.bounds;
+                let rect = tr.rect(
+                    width + l * s.size * s.scale,
+                    s.rise + b * s.size,
+                    (r - l) * s.size * s.scale,
+                    (top - b) * s.size,
+                );
+                mask = Some(mask.map_or(rect, |p| figures::union(p, rect)));
+            }
             let space = if n == 1 && bytes[0] == 32 { s.word } else { 0. };
             width += (w * s.size / 1000. + s.spacing + space) * s.scale;
             t += &v;
             bytes = &bytes[n..]
         }
         t.retain(|c| !c.is_control() || c.is_whitespace());
-        let bbox = tr.rect(0., s.rise - s.size * 0.18, width, s.size);
+        let bbox = mask.unwrap_or_else(|| tr.rect(0., s.rise - s.size * 0.18, width, s.size));
+        let size = mask.map_or(size, |r| (r[3] - r[1]) / 0.72);
         if !t.is_empty() && size > 0. && bbox.iter().all(|v| v.is_finite()) {
             if let Some(last) = c.page.cells.last_mut()
                 && last.font == f.name
@@ -195,7 +208,7 @@ impl<'a> Engine<'a> {
                         s.font = std::ptr::from_ref(f) as usize;
                         self.fonts
                             .entry(s.font)
-                            .or_insert_with(|| Font::new(self.doc, f));
+                            .or_insert_with(|| Font::new(self.doc, f, &self.references));
                     }
                 }
                 "Tm" if v.len() == 6 => {
@@ -467,6 +480,7 @@ pub fn read(out: &mut Document, data: &[u8], options: crate::Options) -> Result<
     let mut engine = Engine {
         doc: &doc,
         fonts: HashMap::new(),
+        references: Default::default(),
         output: out,
     };
     let mut canvases = vec![];

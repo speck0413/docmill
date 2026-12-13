@@ -24,8 +24,9 @@ Direct uses
   bitmaps and glyphs. hayro-font includes PDFium/Foxit fonts and hayro-cmap
   includes Adobe CMaps under BSD-style terms reproduced in NOTICE. The
   PDF reader uses hayro-cmap for ToUnicode and skrifa for embedded
-  TrueType glyph bounds. The
-  interpreter's compact ICC profiles are CC0-1.0.
+  TrueType glyph bounds and outlines. ab_glyph_rasterizer rasterizes
+  those outlines to compare unmapped Type 3 glyphs within one PDF.
+  The interpreter's compact ICC profiles are CC0-1.0.
 * full enables candle-core and candle-nn for CPU tensors, layer normalization,
   activations and attention. gemm enables runtime dispatch for x86-v4 in
   Candle's Rust matrix backend. rayon distributes pages across CPU workers.

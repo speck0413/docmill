@@ -1,4 +1,5 @@
 use super::*;
+pub(super) mod bitmap;
 use hayro_cmap::{BfString, CMap};
 use lopdf::Encoding;
 use skrifa::{
@@ -8,15 +9,20 @@ use skrifa::{
 use std::collections::HashSet;
 const SUPERSCRIPT: [char; 10] = ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'];
 
-// A PDF can give a raised glyph and a baseline digit the same ToUnicode
-// value, at the same font size and baseline. Check the ink in the embedded
-// TrueType subset, only for fonts where a CID really is the glyph index.
-fn raised_digits(
-    doc: &Pdf,
-    metrics: &Dict,
-    cmap: &CMap,
-    widths: &HashMap<u32, f32>,
-) -> Option<HashSet<u32>> {
+fn unicode_map(doc: &Pdf, f: &Dict) -> Option<CMap> {
+    get(doc, f, b"ToUnicode")
+        .and_then(|o| o.as_stream().ok())
+        .and_then(|st| st.get_plain_content_with_limit(16 << 20).ok())
+        .and_then(|b| CMap::parse(&b, |_| None))
+}
+fn descendant<'a>(doc: &'a Pdf, f: &'a Dict) -> Option<&'a Dict> {
+    get(doc, f, b"DescendantFonts")
+        .and_then(|x| x.as_array().ok())
+        .and_then(|a| a.first())
+        .and_then(|o| doc.dereference(o).ok())
+        .and_then(|(_, o)| o.as_dict().ok())
+}
+fn identity_font(doc: &Pdf, metrics: &Dict) -> Option<Vec<u8>> {
     if name_of(metrics) != b"CIDFontType2"
         || get(doc, metrics, b"CIDToGIDMap").is_some_and(|o| o.as_name().ok() != Some(b"Identity"))
     {
@@ -28,6 +34,19 @@ fn raised_digits(
         .ok()?
         .get_plain_content_with_limit(16 << 20)
         .ok()?;
+    Some(bytes)
+}
+
+// A PDF can give a raised glyph and a baseline digit the same ToUnicode
+// value, at the same font size and baseline. Check the ink in the embedded
+// TrueType subset, only for fonts where a CID really is the glyph index.
+fn raised_digits(
+    doc: &Pdf,
+    metrics: &Dict,
+    cmap: &CMap,
+    widths: &HashMap<u32, f32>,
+) -> Option<HashSet<u32>> {
+    let bytes = identity_font(doc, metrics)?;
     let face = FontRef::new(&bytes).ok()?;
     let glyphs = face.glyph_metrics(Size::new(1.), LocationRef::default());
     let mut raised = HashSet::new();
@@ -68,6 +87,7 @@ fn symbol(byte: u8) -> Option<char> {
 }
 pub(super) struct Font<'a> {
     pub name: String,
+    pub masks: HashMap<u32, bitmap::Glyph>,
     cmap: Option<CMap>,
     raised: HashSet<u32>,
     base: Option<Encoding<'a>>,
@@ -77,28 +97,20 @@ pub(super) struct Font<'a> {
     default: f32,
 }
 impl<'a> Font<'a> {
-    pub fn new(doc: &'a Pdf, f: &'a Dict) -> Self {
+    pub fn new(doc: &'a Pdf, f: &'a Dict, cache: &bitmap::Cache) -> Self {
         let name = String::from_utf8_lossy(name(f, b"BaseFont")).into_owned();
         let cid = name_of(f) == b"Type0";
         // A ToUnicode map overrides the font's glyph encoding, including WinAnsi.
         // Read the forward map directly. Adjacent bfchar entries can map to
         // identical surrogate pairs. Coalescing them as a range increments
         // the second character, and expanding a range can exhaust memory.
-        let cmap = get(doc, f, b"ToUnicode")
-            .and_then(|o| o.as_stream().ok())
-            .and_then(|st| st.get_plain_content_with_limit(16 << 20).ok())
-            .and_then(|b| CMap::parse(&b, |_| None));
+        let cmap = unicode_map(doc, f);
         let base = if cid || (!f.has(b"Encoding") && f.has(b"ToUnicode")) {
             None
         } else {
             f.get_font_encoding_with_limit(doc, 16 << 20).ok()
         };
-        let metrics = get(doc, f, b"DescendantFonts")
-            .and_then(|x| x.as_array().ok())
-            .and_then(|a| a.first())
-            .and_then(|o| doc.dereference(o).ok())
-            .and_then(|(_, o)| o.as_dict().ok())
-            .unwrap_or(f);
+        let metrics = descendant(doc, f).unwrap_or(f);
         let default = if cid {
             number(metrics, b"DW", 1000.)
         } else {
@@ -128,6 +140,26 @@ impl<'a> Font<'a> {
                 }
             }
         }
+        let mut masks = HashMap::new();
+        if name_of(f) == b"Type3"
+            && cmap.is_none()
+            && let Some(m) = array(doc, f, b"FontMatrix")
+            && m.len() == 6
+            && num(&m[0]) > 0.
+            && num(&m[3]) > 0.
+            && num(&m[1]) == 0.
+            && num(&m[2]) == 0.
+        {
+            let matrix = Matrix::read(m);
+            for w in widths.values_mut() {
+                *w *= num(&m[0]) * 1000.;
+            }
+            masks = bitmap::glyphs(doc, f, cache).unwrap_or_default();
+            for g in masks.values_mut() {
+                let [l, b, r, t] = g.bounds;
+                g.bounds = matrix.rect(l, b, r - l, t - b);
+            }
+        }
         let raised = cmap
             .as_ref()
             .and_then(|m| raised_digits(doc, metrics, m, &widths))
@@ -150,6 +182,7 @@ impl<'a> Font<'a> {
                             })
                         })),
             name,
+            masks,
             raised,
             cmap,
             base,
@@ -188,6 +221,7 @@ impl<'a> Font<'a> {
         let bytes = &b[..n];
         let id = bytes.iter().fold(0u32, |v, x| (v << 8) + u32::from(*x));
         let s = mapped
+            .or_else(|| self.masks.get(&id).map(|g| g.value.to_string()))
             .or_else(|| {
                 self.symbolic
                     .then(|| symbol(bytes[0]))?
