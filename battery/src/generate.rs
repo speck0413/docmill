@@ -9,7 +9,7 @@ use pdf::Plate;
 use std::fmt::Write;
 
 pub const BOOKS: usize = 32;
-pub const PAGES: usize = 36;
+pub const PAGES: usize = 39;
 pub const TRAIN: usize = 24;
 pub const SEED: u64 = 0x6b71_5ca2_a311_94e8;
 
@@ -306,6 +306,18 @@ pub fn book(index: usize) -> (Vec<u8>, Vec<Case>) {
             35 => {
                 diagrams::listing(&mut p, &mut r);
                 "listing"
+            }
+            36 => {
+                diagrams::framed(&mut p, &mut r);
+                "framed"
+            }
+            37 => {
+                diagrams::stages(&mut p, &mut r);
+                "stages"
+            }
+            38 => {
+                tables::wide(&mut p, &mut r);
+                "wide-grid"
             }
             _ => unreachable!(),
         };

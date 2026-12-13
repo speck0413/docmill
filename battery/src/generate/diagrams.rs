@@ -19,9 +19,32 @@ fn caption(p: &mut Plate, kind: &str, y: f32, enabled: bool) {
         );
     }
 }
+// The fixture uses the standard Type 1 fonts. Derive the printed
+// label bounds from their advances, independently of the extractor.
+fn advance(font: &str, s: &str) -> f32 {
+    s.chars()
+        .map(|ch| match (font, ch) {
+            ("M", _) => 600,
+            ("T", 'I') => 333,
+            ("T", 'T' | 'L') => 611,
+            ("T", 'R' | 'B' | 'E') => 667,
+            ("T", 'S') => 556,
+            ("T", 'C') => 667,
+            ("T", '0'..='9') => 500,
+            ("T", _) => 722,
+            (_, 'I') => 278,
+            (_, 'O' | 'Q' | 'G') => 778,
+            (_, 'D' | 'C' | 'N' | 'R') => 722,
+            (_, 'T') => 611,
+            (_, 'L' | '0'..='9') => 556,
+            _ => 667,
+        } as f32)
+        .sum::<f32>()
+        / 1000.
+}
 pub(super) fn pins(p: &mut Plate, r: &mut Rng, qfn: bool) {
     let mut f = Figure {
-        rect: [145., 198., 465., 525.],
+        rect: [190., 251., 417., 472.],
         ..Figure::default()
     };
     let n = 4 + r.int(4);
@@ -48,41 +71,37 @@ pub(super) fn pins(p: &mut Plate, r: &mut Rng, qfn: bool) {
             let id = (s * n + i + 1).to_string();
             let name = &names[s * n + i];
             let k = if qfn { s } else { s * 2 };
-            let center = (i as f32 + 0.5) / n as f32;
+            // Leave the corners clear. Two-digit pin numbers on adjacent
+            // sides must not overprint each other at the largest type size.
+            let center = (i + 1) as f32 / (n + 1) as f32;
+            let width = size * advance(p.font, name);
             if k.is_multiple_of(2) {
                 let y = 251. + 221. * if k == 0 { center } else { 1. - center };
                 let x = if k == 0 { 195. } else { 412. };
                 let spot = if k == 0 { x + 5. } else { x - size * 1.5 };
-                let nx = if k == 0 {
-                    x - gap - size * 0.6 * name.len() as f32
-                } else {
-                    x + gap
-                };
+                let nx = if k == 0 { x - gap - width } else { x + gap };
                 p.rect(if k == 0 { x - 5. } else { x }, y - 4., 5., 8.);
                 p.label(spot, y + 3., &id);
                 p.label(nx, y + 3. + offset, name);
+                f.rect[0] = f.rect[0].min(nx);
+                f.rect[2] = f.rect[2].max(nx + width);
             } else {
                 let x = 195. + 217. * if k == 1 { center } else { 1. - center };
                 let y = if k == 1 { 472. } else { 251. };
                 p.rect(x - 4., if k == 1 { y } else { y - 5. }, 8., 5.);
-                let ny = if k == 1 {
-                    y + gap + size * 0.6 * name.len() as f32
-                } else {
-                    y - gap
-                };
+                let ny = if k == 1 { y + gap + width } else { y - gap };
                 p.label(
                     x - size * 0.27 * id.len() as f32,
                     if k == 1 { y - 4. } else { y + size + 3. },
                     &id,
                 );
                 p.print(p.font, size, x + size * 0.32 + offset, ny, name, true);
+                f.rect[1] = f.rect[1].min(ny - width);
+                f.rect[3] = f.rect[3].max(ny);
             }
             f.labels.extend([id.clone(), name.clone()]);
             f.links.push(vec!["pin".into(), id, name.clone()]);
         }
-    }
-    if !qfn {
-        f.rect = [145., 251., 465., 472.]
     }
     p.figure(f);
     caption(p, "Top view", 561., turn == 0);
@@ -554,4 +573,100 @@ pub(super) fn listing(p: &mut Plate, r: &mut Rng) {
     }
     p.case.no_tables = true;
     p.case.no_figures = true;
+}
+
+// Captions and a reference line are inside a ruled box. They describe
+// the illustration, but should not be part of the cropped chip.
+pub(super) fn framed(p: &mut Plate, r: &mut Rng) {
+    p.text("B", 15., 48., 120., "Connections");
+    for k in 0..2 {
+        let x = 56. + 250. * k as f32;
+        let y = 178.;
+        p.rect(x, y, 250., 202.);
+        let center = x + 125.;
+        let t = y + 14.;
+        let h = 126.;
+        let w = r.range(68., 91.);
+        p.rect(center - w * 0.5, t, w, h);
+        let mut labels = Vec::new();
+        let mut links = Vec::new();
+        let mut names = strings(&["CLK", "VDD", "GND", "RX", "TX", "EN"]);
+        for i in 0..6 {
+            names.swap(i, r.int(6))
+        }
+        for (i, name) in names.into_iter().enumerate() {
+            let left = i < 3;
+            let y = t + 21. + (if left { i } else { 5 - i }) as f32 * 42.;
+            let n = (i + 1).to_string();
+            let side = center + if left { -w * 0.5 } else { w * 0.5 };
+            p.rect(if left { side - 14. } else { side }, y - 6., 14., 12.);
+            p.label(side + if left { 6. } else { -12. }, y + 3., &n);
+            p.label(
+                side + if left { -45. } else { 19. },
+                y + 3. + r.range(-1.5, 1.5),
+                &name,
+            );
+            labels.extend([n.clone(), name.clone()]);
+            links.push(vec!["pin".into(), n, name])
+        }
+        p.text(
+            "H",
+            8.,
+            x + 7.,
+            y + 178.,
+            "Dimensions are on the next sheet.",
+        );
+        p.text(
+            "B",
+            10.,
+            x + 7.,
+            y + 195.,
+            &format!("Figure {}. Configuration {}", k + 1, k + 1),
+        );
+        p.figure(Figure {
+            rect: [center - w * 0.5 - 45., t, center + w * 0.5 + 40., t + h],
+            labels,
+            links,
+            ..Default::default()
+        });
+    }
+    p.case.must.push("Dimensions are on the next sheet.".into());
+    p.case.no_tables = true;
+}
+
+pub(super) fn stages(p: &mut Plate, r: &mut Rng) {
+    p.text("B", 14., 49., 92., "Input circuit variants");
+    for k in 0..3 {
+        let x = r.range(99., 155.);
+        let y = 130. + k as f32 * 168.;
+        p.rect(x + 102., y, 146., 110.);
+        let name = format!("Stage {}", k + 1);
+        p.text("H", 10., x + 147., y + 53., &name);
+        let sig = format!("IN{}", k + 1);
+        arrow(p, x, y + 32., x + 102., false);
+        p.label(x + 37., y + 24., &sig);
+        p.line(x + 248., y + 84., x + 352., y + 84.);
+        let value = format!("{} nF", 1 + r.int(50));
+        let id = format!("C{}", k + 1);
+        p.line(x + 302., y + 84., x + 302., y + 100.);
+        for t in [100., 105.] {
+            p.line(x + 294., y + t, x + 310., y + t)
+        }
+        p.line(x + 302., y + 105., x + 302., y + 117.);
+        p.label(x + 317., y + 98., &id);
+        p.label(x + 317., y + 111., &value);
+        p.figure(Figure {
+            rect: [x, y, x + 352., y + 117.],
+            labels: vec![sig.clone(), name.clone(), id.clone(), value.clone()],
+            links: vec![
+                vec!["signal".into(), sig, name],
+                vec!["component".into(), id, value],
+            ],
+            ..Default::default()
+        });
+        let q = format!("Variant {}", k + 1);
+        p.text("B", 10., 209., y + 137., &q);
+        p.case.separate.push(q);
+    }
+    p.case.no_tables = true;
 }

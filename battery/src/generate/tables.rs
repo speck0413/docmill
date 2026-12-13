@@ -639,3 +639,59 @@ pub(super) fn bitrows(p: &mut Plate, r: &mut Rng) {
     }
     p.case.no_figures = true;
 }
+
+pub(super) fn wide(p: &mut Plate, r: &mut Rng) {
+    p.blank(true);
+    let h = r.range(16., 20.);
+    for y in [48., 565.] {
+        p.line(25., y, 766., y);
+    }
+    // A small vector page ornament. Both separators are page-wide but
+    // neither forms a frame.
+    for i in 0..5 {
+        let x = 45. + 8. * i as f32;
+        p.line(x, 22., x + 7., 38.);
+    }
+    p.text("B", 13., 48., 86., "Packing and shipping codes");
+    let mut grid = vec![strings(&[
+        "Entry",
+        "State",
+        "Footprint",
+        "Carrier",
+        "Unit",
+        "Lot",
+        "Marking",
+    ])];
+    let x = |i| 46. + 100. * i as f32;
+    for i in 0..18 {
+        grid.push(vec![
+            format!("M{}", 20 + i),
+            "Active".into(),
+            format!("S{}", r.int(8)),
+            "Roll".into(),
+            "pcs".into(),
+            format!("{:03}", r.int(999)),
+            format!("X{}", r.int(13)),
+        ]);
+    }
+    for (i, row) in grid.iter().enumerate() {
+        let y = 111. + i as f32 * h;
+        p.line(x(0), y, x(7), y);
+        for (j, t) in row.iter().enumerate() {
+            p.text(
+                if i == 0 { "B" } else { p.font },
+                p.size,
+                x(j) + 6.,
+                y + h * 0.74,
+                t,
+            );
+        }
+    }
+    let b = 111. + grid.len() as f32 * h;
+    p.line(x(0), b, x(7), b);
+    for i in 0..=7 {
+        p.line(x(i), 111., x(i), b);
+    }
+    p.case.tables.push(Table::grid(&grid));
+    p.case.no_figures = true;
+}
