@@ -203,6 +203,9 @@ The [tokenizer](src/token.rs) defines the v1 keys. It uses Unicode NFKC,
 lowercase, Markdown underscore unescaping, minus normalization, µ/μ/u
 and Ω/ohm folding. It distinguishes MΩ and mΩ. Identifiers include
 internal underscores, hyphens, slash pins and dotted part suffixes.
+Pins retain polarity and active-low markers, including `+IN`, `AIN0-`,
+`/RESET` and `BUS7#`. An initial marker before a letter also gets an
+unmarked index alias. A marked query still uses the complete name.
 A recognized quantity emits a number, a unit and a combined key. A
 number and unit separated by spaces or table dividers also emit the
 combined key. Indexing adds component aliases for compound identifiers.

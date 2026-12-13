@@ -127,7 +127,11 @@ pub fn tokenize(input: &str, query: bool, mut emit: impl FnMut(&str)) {
     while let Some((start, ch)) = iter.next() {
         let signed =
             matches!(ch, '+' | '-' | '.') && iter.peek().is_some_and(|(_, c)| c.is_ascii_digit());
-        if !core(ch) && !signed {
+        // Differential inputs and active-low signals can have a leading
+        // marker. Require an adjoining letter to skip list/heading syntax.
+        let pin_prefix = matches!(ch, '+' | '-' | '/' | '!' | '~' | '#')
+            && iter.peek().is_some_and(|(_, c)| c.is_ascii_alphabetic());
+        if !core(ch) && !signed && !pin_prefix {
             if !ch.is_whitespace() && !matches!(ch, '|' | '*' | '~') {
                 prev = None
             }
@@ -151,7 +155,7 @@ pub fn tokenize(input: &str, query: bool, mut emit: impl FnMut(&str)) {
                 last = c;
                 end = i + c.len_utf8();
             } else {
-                if matches!(c, '+' | '-' | '#') && last.is_ascii_alphabetic() {
+                if matches!(c, '+' | '-' | '#') && alpha && last.is_ascii_alphanumeric() {
                     iter.next();
                     end += 1;
                 }
@@ -184,15 +188,23 @@ pub fn tokenize(input: &str, query: bool, mut emit: impl FnMut(&str)) {
             emit(&format!("{number}{term}"));
         }
         emit(term);
+        if query {
+            continue;
+        }
         // Secondary keys make the components searchable without weakening an
         // exact query for a particular slash pin or hyphenated part number.
-        if !query
-            && let Some((base, _)) = term.rsplit_once('.')
+        let term = if pin_prefix {
+            emit(&term[1..]);
+            &term[1..]
+        } else {
+            term
+        };
+        if let Some((base, _)) = term.rsplit_once('.')
             && base.chars().any(char::is_alphabetic)
         {
             emit(base);
         }
-        if !query && term.contains(['-', '/']) {
+        if term.trim_end_matches('-').contains(['-', '/']) {
             for part in term.split(['-', '/']).filter(|p| !p.is_empty()) {
                 emit(part);
                 if let Some((number, u)) = quantity(part)

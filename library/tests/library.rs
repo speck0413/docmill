@@ -630,6 +630,34 @@ fn part_suffixes_and_signed_pins_are_whole_terms() {
 }
 
 #[test]
+fn differential_and_active_low_pin_queries_preserve_the_marker() {
+    let tmp = Temp::new();
+    let lib = Library::create(tmp.file()).unwrap();
+    let pins = [
+        "AIN0+", "AIN0-", "+IN", "-IN", "/RESET", "!RESET", "~RESET", "BUS7#", "RESET", "BUS7",
+    ];
+    for pin in pins {
+        let input = format!("Signal\n{pin}\n");
+        lib.add_bytes(input.as_bytes(), "pins.csv", &Default::default())
+            .unwrap();
+    }
+    for (query, expected) in [
+        ("ain0+", 1),
+        ("AIN0−", 2),
+        ("+IN", 3),
+        ("−in", 4),
+        ("/RESET", 5),
+        ("!reset", 6),
+        ("~RESET", 7),
+        ("bus7#", 8),
+    ] {
+        let hits = lib.search(query, &Default::default()).unwrap();
+        assert_eq!(hits.len(), 1, "{query}: {hits:?}");
+        assert_eq!(hits[0].doc_id, expected, "{query}");
+    }
+}
+
+#[test]
 fn splitting_a_paragraph_keeps_measurement_and_unit_together() {
     let tmp = Temp::new();
     let lib = Library::create(tmp.file()).unwrap();
