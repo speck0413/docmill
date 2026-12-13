@@ -106,11 +106,59 @@ fn unique(coords: &mut Vec<f32>) {
     coords.sort_by(f32::total_cmp);
     coords.dedup_by(|a, b| (*a - *b).abs() < 2.)
 }
-// Join fragmented strokes before looking for parallel row boundaries.
-// A table needs at least two populated columns and two populated rows.
-fn expand_spans(grid: &mut [Vec<String>], xs: &[f32], bounds: &[f32], strokes: &[[f32; 4]]) {
-    // Repeat a single centered value where a partial horizontal line leaves
-    // the column open. Never infer through another occupied cell.
+// Partial horizontal rules delimit independent vertical spans. A wrapped
+// label can straddle a boundary in the neighboring column.
+fn expand_spans(
+    grid: &mut [Vec<String>],
+    xs: &[f32],
+    bounds: &[f32],
+    strokes: &[[f32; 4]],
+    vertical: &[[f32; 4]],
+) {
+    let ruled = |j: usize, y: f32| {
+        vertical
+            .iter()
+            .any(|[x, t, _, b]| (x - xs[j]).abs() < 1.5 && *t < y && *b > y)
+    };
+    let mut header = false;
+    for (i, row) in grid.iter_mut().enumerate() {
+        let y = (bounds[i] + bounds[i + 1]) * 0.5;
+        let mut start = 0;
+        for end in 1..=row.len() {
+            if end < row.len() && !ruled(end, y) {
+                continue;
+            }
+            let group = &mut row[start..end];
+            start = end;
+            // Header-only dividers often separate unruled min/typ/max in
+            // the body. Do not fill a blank numeric limit from its neighbor.
+            if group.len() < 2 || group.iter().filter(|s| !s.is_empty()).count() != 1 {
+                continue;
+            }
+            let t = group.iter().find(|s| !s.is_empty()).unwrap().clone();
+            if i == 0
+                || (t.chars().any(char::is_alphabetic)
+                    && !t.chars().any(char::is_numeric)
+                    && t.len() < 96
+                    && (t.to_uppercase() == t
+                        || (end - group.len() > 0
+                            && !ruled(end - 1, (bounds[0] + bounds[1]) * 0.5))))
+            {
+                group.fill(t);
+            }
+        }
+    }
+    // Some PDFs stroke a background across both header levels.
+    // Detect the new internal divider even when the horizontal line
+    // traverses the entire table.
+    let tier = (1..xs.len() - 1).any(|j| {
+        !ruled(j, (bounds[0] + bounds[1]) * 0.5)
+            && ruled(j, (bounds[1] + bounds[2]) * 0.5)
+            && grid[0][j] == grid[0][j - 1]
+            && !grid[0][j].is_empty()
+            && !grid[1][j].is_empty()
+            && !grid[1][j - 1].is_empty()
+    });
     for (j, pair) in xs.windows(2).enumerate() {
         let mid = (pair[0] + pair[1]) * 0.5;
         let mut from = 0;
@@ -120,22 +168,49 @@ fn expand_spans(grid: &mut [Vec<String>], xs: &[f32], bounds: &[f32], strokes: &
                     .iter()
                     .any(|[x, y, a, _]| *x <= mid && mid <= *a && (*y - bounds[end]).abs() < 1.5)
             {
+                if end == 1 {
+                    header = true;
+                }
                 continue;
             }
             let span = &mut grid[from..end];
             from = end;
-            if span.len() > 1 && span.len() <= 24 {
-                let mut values = span.iter().map(|row| &row[j]).filter(|v| !v.is_empty());
-                if let Some(t) = values.next()
-                    && values.next().is_none()
-                    && t.len() < 96
-                {
-                    let t = t.clone();
+            if (2..=32).contains(&span.len()) {
+                let mut label = String::new();
+                for r in span.iter().filter(|r| !r[j].is_empty()) {
+                    if !label.is_empty() && (r[j].starts_with(char::is_numeric) || label == r[j]) {
+                        label.clear();
+                        break;
+                    }
+                    join(&mut label, &r[j]);
+                }
+                if !label.is_empty() && label.len() < 200 {
                     for r in span {
-                        r[j].clone_from(&t)
+                        r[j].clone_from(&label)
                     }
                 }
             }
+        }
+    }
+    // Markdown has one header row. Combine only genuine tiers.
+    if (tier
+        || header
+            && grid[0]
+                .iter()
+                .zip(&grid[1])
+                .any(|(a, b)| a == b && !a.is_empty()))
+        && grid.len() > 2
+        && grid[1].iter().all(|v| !v.starts_with(char::is_numeric))
+    {
+        let (first, rest) = grid.split_first_mut().unwrap();
+        for (a, b) in first.iter_mut().zip(&mut rest[0]) {
+            if !b.is_empty() && a != b {
+                if !a.is_empty() {
+                    a.push_str(" - ")
+                }
+                a.push_str(b);
+            }
+            b.clear();
         }
     }
 }
@@ -171,7 +246,12 @@ fn grids(parts: &mut Vec<Part>, rules: &[[f32; 4]], out: &mut Vec<Placed>) {
             continue;
         }
         if let Some(g) = groups.iter_mut().rev().find(|(l, r, ys)| {
-            (x - l).abs() < 3. && (a - r).abs() < 3. && y - ys.last().unwrap() < 180.
+            (x - l).abs() < 3.
+                && (a - r).abs() < 3.
+                && (y - ys.last().unwrap() < 180.
+                    || vertical.iter().any(|[u, t, _, b]| {
+                        (u - l).abs() < 4. && *t <= ys.last().unwrap() + 1. && *b >= y - 1.
+                    }))
         }) {
             g.2.push(y)
         } else {
@@ -187,7 +267,8 @@ fn grids(parts: &mut Vec<Part>, rules: &[[f32; 4]], out: &mut Vec<Placed>) {
                     && y < bottom
                     && x >= left - 2.
                     && a <= right + 2.
-                    && a - x > (right - left) * 0.22
+                    && a - x > (right - left) * 0.15
+                    && (x - left < 4. || right - a < 4. || a - x > (right - left) * 0.22)
                 {
                     ys.push(y)
                 }
@@ -203,7 +284,14 @@ fn grids(parts: &mut Vec<Part>, rules: &[[f32; 4]], out: &mut Vec<Placed>) {
             if i < ys.len() {
                 let mid = (ys[i - 1] + ys[i]) / 2.;
                 if rules.iter().any(|[x, y, a, b]| {
-                    a - x < 1. && *x >= left - 2. && *x <= right + 2. && *y <= mid && *b >= mid
+                    a - x < 1.
+                        && *x >= left - 2.
+                        && *x <= right + 2.
+                        && *y <= mid
+                        && *b >= mid
+                        && ((*x - left).abs() < 2.
+                            || (*x - right).abs() < 2.
+                            || (*y <= ys[i - 1] + 1. && *b >= ys[i] - 1.))
                 }) {
                     continue;
                 }
@@ -234,11 +322,44 @@ fn grids(parts: &mut Vec<Part>, rules: &[[f32; 4]], out: &mut Vec<Placed>) {
                     cursor = cursor.max(b)
                 }
                 if covered > (bottom - top) * 0.25
-                    || col
-                        .iter()
-                        .any(|[_, y, _, b]| *y <= top + 1. && *b >= bounds[1] - 1.)
+                    || col.iter().any(|[_, y, _, b]| {
+                        *y >= top - 1.
+                            && *y < bounds[1] + 1.
+                            && *b >= bounds[1] - 1.
+                            && (*y <= top + 1. || *b >= bounds[2] - 1.)
+                            && *b <= bottom + 1.
+                    })
                 {
                     xs.push(x)
+                }
+            }
+            // Some producers omit the symbol/description divider, but
+            // stroke the two cells separately along their bottom edges.
+            let mut starts = vec![];
+            for &[x, y, a, b] in rules {
+                if b - y < 1.
+                    && y > top
+                    && y < bottom + 1.
+                    && x > left + 10.
+                    && x < right - 10.
+                    && a - x > 20.
+                    && parts
+                        .iter()
+                        .any(|p| p.y > top && p.y < bottom && (p.x - x - 2.).abs() < 1.)
+                {
+                    starts.push(x)
+                }
+            }
+            starts.sort_by(f32::total_cmp);
+            for g in starts.chunk_by(|a, b| (a - b).abs() < 1.) {
+                if g.len() >= 3
+                    && parts
+                        .iter()
+                        .filter(|p| p.y > top && p.y < bottom && (p.x - g[0] - 2.).abs() < 1.)
+                        .count()
+                        >= 3
+                {
+                    xs.push(g[0])
                 }
             }
             unique(&mut xs);
@@ -264,6 +385,24 @@ fn grids(parts: &mut Vec<Part>, rules: &[[f32; 4]], out: &mut Vec<Placed>) {
                 parts.retain(|p| !inside(p));
                 continue;
             }
+            // Register maps may print multiple aligned bit rows inside
+            // a single ruled band.
+            if bounds.len() == 3
+                && xs.len() >= 5
+                && rows.len() > 2
+                && rows.iter().all(|r| compact(r).len() == xs.len() - 1)
+            {
+                out.push((
+                    top,
+                    Block::Table(
+                        rows.iter()
+                            .map(|r| compact(r).iter().map(|p| sanitize(&p.t)).collect())
+                            .collect(),
+                    ),
+                ));
+                parts.retain(|p| !inside(p));
+                continue;
+            }
             let mut grid = vec![vec![String::new(); xs.len() - 1]; bounds.len() - 1];
             for row in rows {
                 let ri = bounds.partition_point(|v| *v <= row[0].y) - 1;
@@ -283,7 +422,7 @@ fn grids(parts: &mut Vec<Part>, rules: &[[f32; 4]], out: &mut Vec<Placed>) {
             {
                 continue;
             }
-            expand_spans(&mut grid, &xs, bounds, &joined);
+            expand_spans(&mut grid, &xs, bounds, &joined, &vertical);
             grid.retain(|r| r.iter().any(|v| !v.is_empty()));
             if grid.len() >= 2
                 && grid
@@ -557,3 +696,47 @@ fn compact_assets(d: &mut Document) {
 
 #[cfg(feature = "full")]
 mod learned;
+
+#[cfg(test)]
+mod grid_tests {
+    use super::*;
+    fn at(x: f32, y: f32, t: &str) -> Part {
+        Part {
+            x,
+            end: x + 8.,
+            y,
+            size: 8.,
+            bold: false,
+            mono: false,
+            link: None,
+            t: t.into(),
+        }
+    }
+    #[test]
+    fn spans_and_blank_limits() {
+        let rules = [
+            [0., 0., 180., 0.],
+            [0., 20., 180., 20.],
+            [60., 40., 180., 40.],
+            [0., 60., 180., 60.],
+            [0., 0., 0., 60.],
+            [60., 0., 60., 60.],
+            [120., 20., 120., 60.],
+            [180., 0., 180., 60.],
+        ];
+        let mut p = vec![
+            at(5., 10., "Signal"),
+            at(110., 10., "Limits"),
+            at(5., 32., "Input"),
+            at(5., 45., "voltage"),
+            at(70., 30., "-3"),
+            at(130., 50., "+5"),
+        ];
+        let mut out = vec![];
+        grids(&mut p, &rules, &mut out);
+        let Block::Table(g) = &out[0].1 else { panic!() };
+        assert_eq!(g[0], ["Signal", "Limits", "Limits"]);
+        assert_eq!(g[1], ["Input voltage", "-3", ""]);
+        assert_eq!(g[2], ["Input voltage", "", "+5"]);
+    }
+}
