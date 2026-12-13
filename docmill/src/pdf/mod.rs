@@ -7,7 +7,11 @@ mod font;
 #[cfg(feature = "full")]
 mod heron;
 mod layout;
-pub(crate) type LabelRows = Vec<Vec<(String, [f32; 4])>>;
+#[derive(Debug)]
+pub(crate) struct FigureText {
+    pub rows: Vec<Vec<(String, [f32; 4])>>,
+    pub associations: Vec<Association>,
+}
 #[cfg(feature = "full")]
 mod post;
 #[cfg(feature = "full")]

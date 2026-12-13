@@ -12,8 +12,8 @@ use std::{
 };
 mod index;
 pub use index::{
-    AgentIndex, INDEX_VERSION, IndexCounts, IndexFigure, IndexHeading, IndexSource, IndexTable,
-    LineRange,
+    AgentIndex, Association, INDEX_VERSION, IndexCounts, IndexFigure, IndexHeading, IndexSource,
+    IndexTable, LineRange,
 };
 mod limits;
 mod office;
@@ -39,7 +39,7 @@ pub struct Document {
     markdown_options: MarkdownOptions,
     strict_docling: bool,
     html_parents: std::collections::HashMap<usize, web::Parent>,
-    pdf_labels: std::collections::HashMap<(usize, usize), pdf::LabelRows>,
+    pdf_labels: std::collections::HashMap<(usize, usize), pdf::FigureText>,
 }
 #[derive(Default, Debug)]
 pub struct Page {

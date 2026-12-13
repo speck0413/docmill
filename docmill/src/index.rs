@@ -85,6 +85,34 @@ pub struct IndexFigure {
     pub last_line: usize,
     /// Unescaped text in reading order, including repeated labels.
     pub labels: Vec<String>,
+    /// Geometric links into `labels`. A label index also identifies
+    /// its TextItem child in the document, excluding the caption.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub associations: Vec<Association>,
+}
+
+/// A directed relation between native labels in one picture. Coordinates
+/// are in whole points on the displayed page, from the upper left.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Association {
+    pub kind: String,
+    pub labels: Vec<usize>,
+    /// Endpoints of a measured horizontal interval, in page x coordinates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span: Option<[i32; 2]>,
+    /// Sampled centreline of the curve identified by a legend swatch.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trace: Vec<[i32; 2]>,
+}
+
+impl Association {
+    pub(crate) fn new(kind: &str, labels: impl Into<Vec<usize>>) -> Self {
+        Self {
+            kind: kind.to_owned(),
+            labels: labels.into(),
+            ..Self::default()
+        }
+    }
 }
 
 impl AgentIndex {

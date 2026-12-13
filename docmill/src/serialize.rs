@@ -194,6 +194,51 @@ impl<'a> Writer<'a> {
             .collect()
     }
 
+    fn associations(&self, pic: &V, count: usize) -> Vec<Association> {
+        array(&pic["meta"]["docmill__associations"])
+            .iter()
+            .filter_map(|v| serde_json::from_value::<Association>(v.clone()).ok())
+            .filter(|a| !a.labels.is_empty() && a.labels.iter().all(|&i| i < count))
+            .collect()
+    }
+
+    // Keep the original row count and the reading order in the index.
+    // Space each adjacent pair as one unit. Explicitly name the target
+    // of an arrow when the two ends lie on different baselines.
+    fn grouped(&self, pic: &V) -> Vec<String> {
+        let rows = self.labels(pic);
+        let flat = rows.iter().flatten().copied().collect::<Vec<_>>();
+        let links = self.associations(pic, flat.len());
+        let mut adjacent = vec![false; flat.len()];
+        let mut suffix = vec![String::new(); flat.len()];
+        for a in &links {
+            match (a.kind.as_str(), a.labels.as_slice()) {
+                ("component" | "pin" | "axis", [l, r]) if *r == l + 1 => adjacent[*r] = true,
+                ("signal", [sig, target]) => suffix[*sig] = format!(" → {}", flat[*target]),
+                ("series", [key, curve]) => suffix[*key] = format!(" ↔ {}", flat[*curve]),
+                ("timing", [param, from, to]) => {
+                    suffix[*param] = format!(" ({} → {})", flat[*from], flat[*to])
+                }
+                _ => {}
+            }
+        }
+        let mut i = 0;
+        rows.into_iter()
+            .map(|row| {
+                let mut out = String::new();
+                for t in row {
+                    if !out.is_empty() {
+                        out.push_str(if adjacent[i] { " " } else { " · " })
+                    }
+                    out.push_str(t);
+                    out.push_str(&suffix[i]);
+                    i += 1;
+                }
+                out
+            })
+            .collect()
+    }
+
     fn picture(&self, pic: &V) -> String {
         let uri = string(&pic["image"]["uri"]);
         let mut output=match self.mode {
@@ -203,15 +248,15 @@ impl<'a> Writer<'a> {
             ImageMode::Embedded if uri.starts_with("data:")=>format!("![Image]({uri})"),
             _=>"<!-- image -->".into()
         };
-        for (i, row) in self.labels(pic).into_iter().enumerate() {
+        for (i, row) in self.grouped(pic).into_iter().enumerate() {
             if self.plain {
                 if i > 0 {
                     output.push('\n')
                 }
-                output.push_str(&row.join(" · "));
+                output.push_str(&row);
             } else {
                 output.push_str(if i == 0 { "\n\n> " } else { "  \n> " });
-                output.push_str(&escape(&row.join(" · ")));
+                output.push_str(&escape(&row));
             }
         }
         output
@@ -364,7 +409,7 @@ impl<'a> Writer<'a> {
                 });
             }
             "picture" => {
-                let labels = self
+                let labels: Vec<String> = self
                     .labels(n)
                     .into_iter()
                     .flatten()
@@ -376,6 +421,7 @@ impl<'a> Writer<'a> {
                     page,
                     first_line,
                     last_line,
+                    associations: self.associations(n, labels.len()),
                     labels,
                 });
             }

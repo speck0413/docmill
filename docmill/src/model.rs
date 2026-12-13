@@ -392,12 +392,16 @@ impl DoclingDocument {
                     && doc.kind == "pdf"
                     && matches!(b, Block::Picture(_) | Block::MissingPicture)
                     && let Some(n) = page.number
-                    && let Some(rows) = doc.pdf_labels.get(&(n, idx))
+                    && let Some(figure) = doc.pdf_labels.get(&(n, idx))
                 {
                     // Docling permits namespaced custom metadata. Row lengths
                     // index the ordinary TextItem children, never the caption.
-                    self.0.pointer_mut(&path[1..]).unwrap()["meta"] = json!({"docmill__label_rows":rows.iter().map(Vec::len).collect::<Vec<_>>()});
-                    for (name, bounds) in rows.iter().flatten() {
+                    let mut meta = json!({"docmill__label_rows":figure.rows.iter().map(Vec::len).collect::<Vec<_>>()});
+                    if !figure.associations.is_empty() {
+                        meta["docmill__associations"] = json!(figure.associations);
+                    }
+                    self.0.pointer_mut(&path[1..]).unwrap()["meta"] = meta;
+                    for (name, bounds) in figure.rows.iter().flatten() {
                         let mut child = text_item("text", name);
                         child["prov"] = provenance(page, *bounds, name.chars().count(), true);
                         self.push(&path, "texts", child);
@@ -580,7 +584,7 @@ impl DoclingDocument {
 }
 
 impl DoclingDocument {
-    /// Remove docmill's native PDF label extension from a saved graph.
+    /// Remove docmill's PDF picture labels and text-layer warnings from a saved graph.
     /// Existing upstream picture children and caption references are retained.
     pub fn remove_figure_labels(&mut self) {
         use std::collections::{HashMap, HashSet};
@@ -589,6 +593,7 @@ impl DoclingDocument {
             if let Some(meta) = picture.get_mut("meta").and_then(V::as_object_mut)
                 && meta.remove("docmill__label_rows").is_some()
             {
+                meta.remove("docmill__associations");
                 if meta.is_empty()
                     && let Some(obj) = picture.as_object_mut()
                 {
@@ -599,9 +604,6 @@ impl DoclingDocument {
                 }
             }
         }
-        if owners.is_empty() {
-            return;
-        }
         let mut removed = HashSet::new();
         let mut moved = HashMap::new();
         if let Some(texts) = self.0["texts"].as_array_mut() {
@@ -609,9 +611,10 @@ impl DoclingDocument {
             texts.retain(|item| {
                 let id = item["self_ref"].as_str().unwrap_or_default();
                 if item["label"] == "text"
-                    && item["parent"]["$ref"]
-                        .as_str()
-                        .is_some_and(|p| owners.contains(p))
+                    && (item["meta"]["docmill__no_text_layer"] == true
+                        || item["parent"]["$ref"]
+                            .as_str()
+                            .is_some_and(|p| owners.contains(p)))
                 {
                     removed.insert(id.to_owned());
                     return false;

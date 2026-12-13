@@ -213,7 +213,7 @@ fn delayed_scripts(parts: impl Iterator<Item = Part>) -> Vec<Part> {
     result
 }
 
-pub(super) fn figure_labels(page: &Page, rect: Rect, rules: &[Rect]) -> LabelRows {
+pub(super) fn figure_labels(page: &Page, rect: Rect, rules: &[Rect]) -> FigureText {
     let furniture = page
         .blocks
         .iter()
@@ -232,22 +232,25 @@ pub(super) fn figure_labels(page: &Page, rect: Rect, rules: &[Rect]) -> LabelRow
     let mut lines = lines(delayed_scripts(parts));
     powers(&mut lines, rules);
     let mut rows = pairs::callouts(&lines).unwrap_or_else(|| assemble(lines));
-    if let Some(cuts) = device_panels(&rows) {
+    let associations = if let Some(cuts) = device_panels(&rows) {
         let mut panels = vec![Vec::new(); cuts.len() + 1];
         for p in rows.into_iter().flatten() {
             panels[cuts.partition_point(|&cut| cut < p.x)].push(p);
         }
         rows = panels;
+        vec![]
     } else {
-        pairs::adjacent(&mut rows);
-    }
-    rows.into_iter()
+        pairs::adjacent(&mut rows)
+    };
+    let rows = rows
+        .into_iter()
         .map(|row| {
             row.into_iter()
                 .map(|p| (sanitize(&p.t), [p.x, p.top, p.end, p.bottom]))
                 .collect()
         })
-        .collect()
+        .collect();
+    FigureText { rows, associations }
 }
 
 fn assemble(lines: Vec<Vec<Part>>) -> Vec<Vec<Part>> {

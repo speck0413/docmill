@@ -581,7 +581,7 @@ fn finish_page(d: &mut Document, mut page: Page, rules: &[[f32; 4]]) {
         for (i, (b, &rect)) in page.blocks.iter().zip(&page.bounds).enumerate() {
             if matches!(b, Block::Picture(_) | Block::MissingPicture) {
                 let rows = labels::figure_labels(&page, rect, rules);
-                if !rows.is_empty() {
+                if !rows.rows.is_empty() {
                     d.pdf_labels.insert((n, i), rows);
                 }
             }

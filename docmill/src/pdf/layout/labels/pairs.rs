@@ -1,6 +1,6 @@
 //! Reading order within diagrams whose labels have matching keys.
 //! Keep both source items and both bounding boxes, even for tiny pin numbers.
-use super::Part;
+use super::{Association, Part};
 
 /// A row of large symbols above staggered callouts. Require one aligned
 /// description per symbol. This rules out ordinary titles and plot axes.
@@ -48,54 +48,71 @@ pub(super) fn callouts(rows: &[Vec<Part>]) -> Option<Vec<Vec<Part>>> {
         .collect()
 }
 
-fn pins(parts: &[&Part]) -> Vec<(usize, usize)> {
+type Pair = (usize, usize);
+
+fn signal(t: &str) -> bool {
+    !t.contains(char::is_whitespace)
+        && t.len() <= 32
+        && (t.chars().any(char::is_uppercase) && !t.contains(char::is_lowercase)
+            || t.contains('.') && t.chars().all(|c| c.is_alphabetic() || c == '.'))
+}
+
+fn pin_gap(p: &Part, q: &Part) -> Option<f32> {
+    if !signal(&q.t) || (q.size - p.size).abs() > p.size * 0.4 {
+        return None;
+    }
+    let em = p.size.max(q.size);
+    let dx = (p.x + p.end - q.x - q.end).abs() * 0.5;
+    let dy = (p.y - q.y).abs();
+    // Compare the nearest ends, including for vertical terminal names
+    // whose centres move with the number of letters.
+    let vertical = (q.end - q.x - q.size).abs() < 0.1 && q.bottom - q.top > q.size * 1.1;
+    let (gap, offset) = if vertical || dx < dy && dx < em * 0.75 {
+        ((p.top - q.bottom).max(q.top - p.bottom), dx)
+    } else {
+        ((p.x - q.end).max(q.x - p.end), dy)
+    };
+    (gap >= -em * 0.15 && gap < em * 5.5 && offset < em * 1.1).then(|| gap.hypot(offset * 2.))
+}
+
+fn pins(parts: &[&Part]) -> Vec<Pair> {
     let mut nums = parts
         .iter()
         .enumerate()
         .filter_map(|(i, p)| p.t.parse::<usize>().ok().map(|v| (v, i)))
         .collect::<Vec<_>>();
-    if !(4..=96).contains(&nums.len()) {
+    nums.sort_unstable();
+    let Some(&(count, _)) = nums.last() else {
+        return vec![];
+    };
+    if !(4..=256).contains(&count) || !nums.len().is_multiple_of(count) {
         return vec![];
     }
-    nums.sort_unstable();
-    let mut pairs = Vec::new();
+    let copies = nums.len() / count;
+    // Require complete consecutive pin sets. Multiple packages in a
+    // circuit may repeat the same numbers. Match locally and never
+    // assign the same text child to two different terminals.
     for (k, &(v, i)) in nums.iter().enumerate() {
         let p = parts[i];
-        // Require a consecutive pinout, with numbers arranged in columns.
-        if v != k + 1
-            || !nums
-                .iter()
-                .any(|&(_, j)| j != i && (parts[j].x - p.x).abs() < p.size * 0.35)
+        if v != k / copies + 1
+            || !nums.iter().any(|&(u, j)| {
+                let q = parts[j];
+                u != v
+                    && (p.y - q.y).abs() > p.size
+                    && ((p.x + p.end - q.x - q.end).abs() < p.size * 1.3
+                        || (p.x - q.x).abs() < p.size * 0.4
+                        || (p.end - q.end).abs() < p.size * 0.4)
+            })
         {
             return vec![];
         }
+    }
+    let mut pairs = Vec::new();
+    for (_, i) in nums {
         let Some((j, _)) = parts
             .iter()
             .enumerate()
-            .filter_map(|(j, q)| {
-                // On a four-sided package, the top and bottom rows
-                // have rotated names. Their y centres vary with word
-                // length, so compare their x centres and nearest ends.
-                let vertical =
-                    (q.end - q.x - q.size).abs() < 0.1 && q.bottom - q.top > q.size * 1.1;
-                let (gap, offset) = if vertical {
-                    (
-                        (p.top - q.bottom).max(q.top - p.bottom),
-                        (p.x + p.end - q.x - q.end).abs() * 0.5,
-                    )
-                } else {
-                    ((p.x - q.end).max(q.x - p.end), (p.y - q.y).abs())
-                };
-                (gap >= 0.
-                    && gap < p.size * 3.
-                    && offset < p.size * if vertical { 0.4 } else { 1.1 }
-                    && (q.size - p.size).abs() < p.size * 0.2
-                    && q.t.len() >= 2
-                    && q.t.starts_with(|c: char| c.is_ascii_uppercase())
-                    && !q.t.contains(char::is_whitespace)
-                    && !q.t.contains(char::is_lowercase))
-                .then_some((j, gap.hypot(offset)))
-            })
+            .filter_map(|(j, q)| pin_gap(parts[i], q).map(|d| (j, d)))
             .min_by(|a, b| a.1.total_cmp(&b.1))
         else {
             return vec![];
@@ -103,19 +120,19 @@ fn pins(parts: &[&Part]) -> Vec<(usize, usize)> {
         if pairs.iter().any(|&(_, id)| id == j) {
             return vec![];
         }
-        pairs.push((i, j));
+        pairs.push((i, j))
     }
     pairs
 }
-
 /// A component name can be followed by a value in a smaller column,
 /// competing with another component at the very same height.
-pub(super) fn adjacent(rows: &mut Vec<Vec<Part>>) {
+pub(super) fn adjacent(rows: &mut Vec<Vec<Part>>) -> Vec<Association> {
     let parts = rows.iter().flatten().collect::<Vec<_>>();
     if parts.len() > 512 {
-        return;
+        return vec![];
     }
     let mut pairs = pins(&parts);
+    let num_pins = pairs.len();
     for (i, a) in parts.iter().enumerate() {
         if !a.t.contains(' ')
             || !a.t.starts_with(char::is_uppercase)
@@ -141,27 +158,36 @@ pub(super) fn adjacent(rows: &mut Vec<Vec<Part>>) {
         }
     }
     if pairs.is_empty() {
-        return;
+        return vec![];
     }
     let mut next = vec![None; parts.len()];
     let mut skip = vec![false; parts.len()];
-    for (i, j) in pairs {
-        next[i] = Some(parts[j].clone());
+    for (k, (i, j)) in pairs.into_iter().enumerate() {
+        let kind = if k < num_pins { "pin" } else { "component" };
+        next[i] = Some((kind, parts[j].clone()));
         skip[j] = true;
     }
     let mut index = 0;
+    let mut ordinal = 0;
+    let mut links = Vec::new();
     for row in rows.iter_mut() {
         let mut new = Vec::new();
         for p in row.drain(..) {
             if !skip[index] {
                 new.push(p);
-                new.extend(next[index].take());
+                if let Some((kind, other)) = next[index].take() {
+                    links.push(Association::new(kind, [ordinal, ordinal + 1]));
+                    new.push(other);
+                    ordinal += 1;
+                }
+                ordinal += 1;
             }
             index += 1;
         }
         *row = new;
     }
     rows.retain(|row| !row.is_empty());
+    links
 }
 
 #[cfg(test)]
