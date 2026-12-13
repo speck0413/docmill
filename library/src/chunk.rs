@@ -202,10 +202,19 @@ impl Builder<'_> {
         while range.len() > TARGET && first == last {
             let s = &self.md[range.clone()];
             let max = s.floor_char_boundary(TARGET);
-            let cut = s[..max]
+            let mut cut = s[..max]
                 .rfind(char::is_whitespace)
                 .filter(|n| *n > TARGET / 2)
                 .unwrap_or(max);
+            // Do not strand a numeric value just before a possible unit.
+            // Move its entire final word to the next piece (including ±).
+            let before = s[..cut].trim_end();
+            if before.ends_with(|ch: char| ch.is_ascii_digit())
+                && let Some(prev) = before.rfind(char::is_whitespace)
+                && prev > TARGET / 2
+            {
+                cut = prev;
+            }
             let end = range.start + cut;
             self.emit(first..last + 1, range.start..end, 0..0, Kind::Text, 0)?;
             range.start = end;

@@ -368,6 +368,7 @@ fn corpus() {
         assert_eq!(index.counts.lines, md.lines().count());
         assert_eq!(doc.pages, index.counts.pages);
         let lines: Vec<_> = md.lines().collect();
+        check_chunks(&lib, doc, &index, &lines);
         for (page, range) in &index.pages {
             let got = lib.read(doc.id, Read::Page(*page), 4096).unwrap();
             let expected = range
@@ -403,4 +404,66 @@ fn corpus() {
         (main + extra) * 10 >= (QUESTIONS.len() + ADDITIONAL.len()) * 9,
         "answer recall below 90%"
     );
+}
+
+fn check_chunks(
+    lib: &Library,
+    doc: &docmill_library::DocumentInfo,
+    index: &docmill::AgentIndex,
+    lines: &[&str],
+) {
+    let mut headings = index.headings.iter().peekable();
+    let mut path = [None; 6];
+    let mut seen_tables = std::collections::HashSet::new();
+    let mut seen_figures = std::collections::HashSet::new();
+    for id in 1..=doc.chunks as u32 {
+        let h = lib.resolve_hit(doc.id, id, 0.0, "").unwrap();
+        let p = lib.read(doc.id, Read::Chunk(id), usize::MAX).unwrap();
+        assert_eq!(
+            (p.first_line, p.last_line, p.page),
+            (h.first_line, h.last_line, h.page)
+        );
+        assert!(!p.truncated);
+        let page = index.pages[&p.page].unwrap();
+        assert!(
+            p.first_line >= page.first_line && p.last_line <= page.last_line,
+            "{doc:?} {h:?}"
+        );
+        while let Some(heading) = headings.next_if(|v| v.line <= p.first_line) {
+            path[heading.level - 1..].fill(None);
+            path[heading.level - 1] = Some(&heading.text);
+        }
+        let expected: Vec<_> = path.into_iter().flatten().map(String::as_str).collect();
+        assert_eq!(h.heading_path, expected, "{doc:?} {h:?}");
+        let body = lines[p.first_line - 1..p.last_line].join("\n");
+        match h.kind {
+            Text => {
+                assert!(h.item_id.is_none());
+                assert!(body.contains(&p.text), "{doc:?} {h:?}");
+            }
+            Table => {
+                let item = h.item_id.as_deref().unwrap();
+                let table = index.tables.iter().find(|t| t.id == item).unwrap();
+                let header = lines[table.first_line - 1..=table.first_line].join("\n");
+                assert!(p.text.contains(&header) && p.text.ends_with(&body), "{h:?}");
+                assert!(table.first_line <= p.first_line && p.last_line <= table.last_line);
+                seen_tables.insert(table.id.as_str());
+            }
+            Figure => {
+                let item = h.item_id.as_deref().unwrap();
+                let f = index.figures.iter().find(|f| f.id == item).unwrap();
+                assert!(p.text.ends_with(&body), "{h:?}");
+                if let Some(caption) = &f.caption {
+                    assert!(p.text.starts_with(caption), "{h:?}");
+                }
+                assert_eq!(
+                    (p.first_line, p.last_line, p.page),
+                    (f.first_line, f.last_line, f.page)
+                );
+                assert!(seen_figures.insert(f.id.as_str()));
+            }
+        }
+    }
+    assert_eq!(seen_tables.len(), index.tables.len());
+    assert_eq!(seen_figures.len(), index.figures.len());
 }

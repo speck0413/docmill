@@ -614,3 +614,16 @@ fn part_suffixes_and_signed_pins_are_whole_terms() {
         assert_eq!(hits[0].doc_id, id);
     }
 }
+
+#[test]
+fn splitting_a_paragraph_keeps_measurement_and_unit_together() {
+    let tmp = Temp::new();
+    let lib = Library::create(tmp.file()).unwrap();
+    let input = format!("{}35 µA {}", "x ".repeat(598), "z ".repeat(50));
+    lib.add_bytes(input.as_bytes(), "long.md", &Default::default())
+        .unwrap();
+    let h = lib.search("35ua", &Default::default()).unwrap();
+    assert_eq!(h.len(), 1);
+    let chunk = lib.read(1, Read::Chunk(h[0].chunk_id), 2048).unwrap();
+    assert!(chunk.text.contains("35 µA"));
+}
