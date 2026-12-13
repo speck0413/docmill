@@ -3,7 +3,7 @@ use lopdf::{Document, Object, Stream, dictionary};
 fn pdf(contents: &[&str]) -> Vec<u8> {
     let mut d = Document::with_version("1.5");
     let pages = d.new_object_id();
-    let cmap=d.add_object(Stream::new(dictionary!{},b"/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <ffff>\nendcodespacerange\n1 beginbfchar\n<0001> <03A9>\nendbfchar\n1 beginbfrange\n<0002> <0003> <0041>\nendbfrange\nendcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n".to_vec()));
+    let cmap=d.add_object(Stream::new(dictionary!{},b"/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <ffff>\nendcodespacerange\n2 beginbfchar\n<0001> <03A9>\n<0004> <2212>\nendbfchar\n1 beginbfrange\n<0002> <0003> <0041>\nendbfrange\nendcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n".to_vec()));
     let cid=d.add_object(dictionary!{"Type"=>"Font","Subtype"=>"Type0","BaseFont"=>"Custom","Encoding"=>"Identity-H","ToUnicode"=>cmap,"DescendantFonts"=>vec![dictionary!{"W"=>vec![1.into(),3.into(),500.into()]}.into()]});
     let font=d.add_object(dictionary!{"Type"=>"Font","Subtype"=>"Type1","BaseFont"=>"Helvetica-Bold","Encoding"=>"WinAnsiEncoding"});
     let image=d.add_object(Stream::new(dictionary!{"Type"=>"XObject","Subtype"=>"Image","Width"=>1,"Height"=>1,"ColorSpace"=>"DeviceRGB","BitsPerComponent"=>8},vec![255,0,0]));
@@ -186,7 +186,8 @@ fn vector_crop_matches_page_and_owns_labels() {
     let m = d.to_markdown();
     assert_eq!(d.assets.len(), 1, "{m}");
     assert!(
-        !m.contains("text in figure")
+        m.contains("Axis")
+            && m.find("Axis") > m.find("<!-- image -->")
             && d.pages[0].cells.iter().any(|c| c.text == "Axis")
             && m.contains("Body")
     );
@@ -314,4 +315,12 @@ fn script_spacing_and_page_provenance() {
         "{}",
         spaced.to_markdown()
     );
+}
+
+#[test]
+fn unicode_minus_is_distinct_from_hyphen() {
+    let b = pdf(&[r"BT /C 10 Tf 20 400 Td <0004> Tj /F 10 Tf (40 \260C) Tj ET"]);
+    let d = parse("pdf", &b).unwrap();
+    assert!(d.to_markdown().contains("−40 °C"), "{}", d.to_markdown());
+    assert!(d.to_text().contains("−40 °C"));
 }

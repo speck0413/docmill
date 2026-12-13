@@ -1,0 +1,416 @@
+//! Regression expectations from the page images and native text layer.
+//! Use the original books so page numbers, inherited fonts and continuations
+//! are real. Only retain the small set of pages used by each suite.
+use docmill::{DoclingDocument, ImageMode};
+use serde_json::Value;
+use std::{path::Path, sync::OnceLock};
+
+struct Book {
+    graph: DoclingDocument,
+    markdown: String,
+}
+
+fn load(path: &str, pages: &[usize]) -> Option<Book> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../REFERENCE/corpus/docs");
+    if !root.exists() {
+        return None;
+    }
+    let mut doc = docmill::convert(root.join(path)).unwrap();
+    doc.pages.retain(|p| pages.contains(&p.number.unwrap()));
+    let graph = doc.model(ImageMode::Placeholder);
+    let markdown = graph.anchored(ImageMode::Placeholder);
+    Some(Book { graph, markdown })
+}
+
+macro_rules! book {
+    ($name:ident, $path:literal, $pages:expr) => {
+        fn $name() -> Option<&'static Book> {
+            static BOOK: OnceLock<Option<Book>> = OnceLock::new();
+            BOOK.get_or_init(|| load($path, $pages)).as_ref()
+        }
+    };
+}
+book!(ads, "ti/ads1115/vA/ads1115.pdf", &[1, 6, 12, 42, 45]);
+book!(tmp, "ti/tmp102/vA/tmp102.pdf", &[1, 5, 13, 16, 17]);
+book!(tps, "ti/tps22916/vD/tps22916.pdf", &[1, 17, 22, 24, 27]);
+book!(
+    rp20,
+    "rpi/rp2040/v1/rp2040-datasheet.pdf",
+    &[14, 232, 435, 436, 567]
+);
+book!(
+    rp23,
+    "rpi/rp2350/v1/rp2350-datasheet.pdf",
+    &[19, 22, 542, 823, 902]
+);
+
+impl Book {
+    fn page(&self, n: usize) -> &str {
+        self.markdown
+            .split_once(&format!("<!-- page: {n} -->"))
+            .unwrap()
+            .1
+            .split("<!-- page:")
+            .next()
+            .unwrap()
+    }
+    fn items(&self, n: usize, key: &str) -> Vec<&Value> {
+        self.graph.0[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["prov"][0]["page_no"] == n)
+            .collect()
+    }
+    fn child(&self, r: &Value) -> &Value {
+        self.graph
+            .0
+            .pointer(&r["$ref"].as_str().unwrap()[1..])
+            .unwrap()
+    }
+    fn caption(&self, item: &Value) -> &str {
+        let Some(r) = item["captions"].get(0) else {
+            return "";
+        };
+        self.child(r)["text"].as_str().unwrap()
+    }
+    fn labels(&self, n: usize, prefix: &str) -> Vec<&str> {
+        let pics = self.items(n, "pictures");
+        let pic = pics
+            .iter()
+            .find(|p| self.caption(p).starts_with(prefix))
+            .unwrap_or_else(|| {
+                panic!(
+                    "missing {prefix} on page {n}: {:?}",
+                    pics.iter().map(|p| self.caption(p)).collect::<Vec<_>>()
+                )
+            });
+        self.picture_text(pic)
+    }
+    fn picture_text(&self, pic: &Value) -> Vec<&str> {
+        pic["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| self.child(r))
+            .filter(|v| v["label"] == "text")
+            .map(|v| {
+                assert_eq!(v["parent"]["$ref"], pic["self_ref"]);
+                let p = &v["prov"][0];
+                assert_eq!(p["page_no"], pic["prov"][0]["page_no"]);
+                let b = &p["bbox"];
+                assert!(
+                    b["l"].as_f64() < b["r"].as_f64() && b["b"].as_f64() < b["t"].as_f64(),
+                    "{b}"
+                );
+                let t = v["text"].as_str().unwrap();
+                assert_eq!(p["charspan"][1], t.chars().count());
+                t
+            })
+            .collect()
+    }
+    fn table(&self, n: usize, ordinal: usize) -> Vec<Vec<&str>> {
+        let data = &self.items(n, "tables")[ordinal]["data"];
+        let mut result = vec![
+            vec![""; data["num_cols"].as_u64().unwrap() as usize];
+            data["num_rows"].as_u64().unwrap() as usize
+        ];
+        for cell in data["table_cells"].as_array().unwrap() {
+            let at = |k: &str| cell[k].as_u64().unwrap() as usize;
+            for r in &mut result[at("start_row_offset_idx")..at("end_row_offset_idx")] {
+                r[at("start_col_offset_idx")..at("end_col_offset_idx")]
+                    .fill(cell["text"].as_str().unwrap());
+            }
+        }
+        result
+    }
+}
+
+#[test]
+fn timing_symbols_and_maxima() {
+    let Some(d) = ads() else { return };
+    let labels = d.labels(6, "Figure 5-1. I2C Interface Timing");
+    for name in [
+        "SDA", "SCL", "tLOW", "tR", "tF", "tHIGH", "tSUSTA", "tSUSTO", "tSUDAT", "tHDDAT", "tBUF",
+    ] {
+        assert!(labels.contains(&name), "{name}: {labels:?}");
+    }
+    assert_eq!(labels.iter().filter(|s| **s == "tHDSTA").count(), 2);
+    assert!(!d.page(6).contains("## 2C"));
+    assert!(
+        d.page(6)
+            .split_once("<!-- image -->")
+            .unwrap()
+            .1
+            .contains("tLOW")
+    );
+    let timing = d.table(6, 1);
+    for (row, name) in timing.iter().rev().zip(["tR", "tF"]) {
+        assert_eq!(row[0], name);
+        assert_eq!(row[2..], ["", "300", "", "160", "ns"]);
+    }
+    assert!(d.page(6).contains("–40°C"));
+}
+
+#[test]
+fn address_bits_in_wire_order_and_no_running_header() {
+    let Some(d) = tmp() else { return };
+    let first = d.labels(13, "Figure 6-1.");
+    for name in ["t(LOW)", "t(HDSTA)", "t(SUSTO)", "tFC", "tRD", "tFD"] {
+        assert!(first.contains(&name), "{first:?}");
+    }
+    assert!(
+        !first
+            .iter()
+            .any(|s| s.contains("ti.com") || s.contains("REVISED"))
+    );
+    let bits = d.labels(13, "Figure 6-2.");
+    let row = bits
+        .iter()
+        .map(|s| s.trim_end_matches("(1)"))
+        .collect::<Vec<_>>();
+    assert!(
+        row.windows(8)
+            .any(|w| w == ["1", "0", "0", "1", "0", "A1", "A0", "R/W"]),
+        "{row:?}"
+    );
+    assert_eq!(
+        bits.windows(8)
+            .filter(|w| *w == ["D7", "D6", "D5", "D4", "D3", "D2", "D1", "D0"])
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn waveform_bits_and_inline_code_stay_with_the_right_figure() {
+    let (Some(a), Some(b)) = (rp20(), rp23()) else {
+        return;
+    };
+    for (d, page, start) in [(a, 435, 74), (a, 436, 78), (b, 902, 82)] {
+        for id in start..start + 4 {
+            let key = format!("Figure {id}.");
+            let labels = d.labels(page, &key);
+            assert!(
+                labels
+                    .windows(7)
+                    .any(|w| w == ["A6", "A5", "A4", "A3", "A2", "A1", "A0"]),
+                "{key}: {labels:?}"
+            );
+            assert!(
+                labels
+                    .windows(8)
+                    .any(|w| w == ["D7", "D6", "D5", "D4", "D3", "D2", "D1", "D0"])
+            );
+            assert!(labels.contains(&"FIFO_EMPTY"));
+            if matches!(id, 76 | 77 | 79 | 81 | 83 | 84) {
+                assert!(labels.contains(&"SR"), "{key}");
+            }
+            let next = d
+                .page(page)
+                .split_once(&key)
+                .unwrap()
+                .1
+                .split_once("<!-- image -->")
+                .unwrap()
+                .0;
+            assert!(!next.contains("illustrate"), "{key}{next}");
+            if matches!(id,76..=78|80|83..=85) {
+                assert!(next.contains("IC\\_DATA\\_CMD"), "{key}{next}");
+            }
+        }
+    }
+    assert!(a.labels(567, "Figure 157.").contains(&"ssi_oe_n[N:0]"));
+}
+
+#[test]
+fn per_device_diagrams_and_multiline_register_names() {
+    let (Some(d), Some(t)) = (ads(), tmp()) else {
+        return;
+    };
+    for (i, part) in [(1, "ADS1115"), (2, "ADS1114"), (3, "ADS1113")] {
+        let labels = d.labels(12, &format!("Figure 7-{i}."));
+        assert!(
+            labels.contains(&part)
+                && labels.contains(&"GND")
+                && labels.iter().any(|l| l.contains("I2C")),
+            "{labels:?}"
+        );
+    }
+    let labels = t.labels(16, "Figure 6-6.").join(" ");
+    for s in ["Temperature Register", "TLOW Register", "THIGH Register"] {
+        assert!(labels.contains(s), "{labels}");
+    }
+}
+
+#[test]
+fn schematics_are_separate_from_feature_lists_and_footnotes() {
+    let (Some(a), Some(t), Some(p)) = (ads(), tmp(), tps()) else {
+        return;
+    };
+    for d in [a, t, p] {
+        let m = d.page(1);
+        assert!(m.find("2 Applications").unwrap() < m.find("3 Description").unwrap());
+        let labels = d
+            .items(1, "pictures")
+            .into_iter()
+            .flat_map(|pic| d.picture_text(pic))
+            .collect::<Vec<_>>();
+        assert!(
+            !labels
+                .iter()
+                .any(|s| s.contains("more information") || s.contains("for details"))
+        );
+        if std::ptr::eq(d, a) {
+            assert_eq!(labels.iter().filter(|s| s.contains("I2C")).count(), 3);
+            for part in ["ADS1113", "ADS1114", "ADS1115"] {
+                assert!(labels.contains(&part));
+            }
+        } else if std::ptr::eq(d, t) {
+            assert!(labels.iter().any(|s| s.contains("5kΩ")));
+            assert!(labels.iter().any(|s| s.contains("Temperature")));
+            assert_eq!(
+                d.items(1, "pictures")
+                    .iter()
+                    .filter(|pic| d.picture_text(pic).contains(&"SCL"))
+                    .count(),
+                2
+            );
+        } else {
+            for s in ["CIN", "CL", "RL", "VIN", "VOUT"] {
+                assert!(labels.contains(&s), "{labels:?}");
+            }
+            assert!(
+                m.contains("ON ≥ VIH (ION)") && m.contains("(IRCB)") && m.contains("(IIN,RCB)")
+            );
+        }
+    }
+}
+
+#[test]
+fn last_packaging_rows_and_dimension_legends() {
+    let (Some(a), Some(p)) = (ads(), tps()) else {
+        return;
+    };
+    let order = a.table(42, 0);
+    assert_eq!(order.len(), 30);
+    assert_eq!(order[29][0], "ADS1115IDGSR.A");
+    assert_eq!(order[29][9], "BOGI");
+    assert_eq!(p.table(27, 0).len(), 21);
+    for (d, n, rows) in [(a, 45, 16), (p, 22, 11)] {
+        let grid = d.table(n, 0);
+        assert_eq!(grid.len(), rows);
+        assert_eq!(grid[0].len(), 13);
+        let pics = d.items(n, "pictures");
+        let legend = pics
+            .iter()
+            .map(|pic| d.picture_text(pic))
+            .find(|v| v.iter().any(|s| s.contains("component width")))
+            .expect("missing tape figure");
+        for (key, desc) in [
+            ("A0", "component width"),
+            ("B0", "component length"),
+            ("K0", "component thickness"),
+            ("W", "Overall width"),
+            ("P1", "Pitch"),
+        ] {
+            assert!(
+                legend
+                    .iter()
+                    .any(|s| s.starts_with(key) && s.contains(desc)),
+                "{key}: {legend:?}"
+            );
+        }
+        assert!(pics.iter().any(|pic| {
+            d.picture_text(pic)
+                .windows(4)
+                .any(|w| w == ["Q1", "Q2", "Q1", "Q2"])
+        }));
+    }
+}
+
+#[test]
+fn drawing_is_not_a_grid() {
+    let Some(p) = tps() else { return };
+    assert!(p.items(24, "tables").is_empty());
+    let labels = p
+        .items(24, "pictures")
+        .into_iter()
+        .flat_map(|pic| p.picture_text(pic))
+        .collect::<Vec<_>>();
+    for dim in ["D:", "E:"] {
+        assert!(
+            labels
+                .iter()
+                .any(|l| l.starts_with(dim) && l.contains("0.81") && l.contains("0.75"))
+        );
+    }
+    assert_eq!(p.page(24).matches("01/2017").count(), 1);
+}
+
+#[test]
+fn local_dividers_and_register_spans() {
+    let Some(d) = tmp() else { return };
+    let grid = d.table(5, 0);
+    let pins = grid
+        .iter()
+        .filter(|row| row[0] == "VOL")
+        .map(|row| row.join(" "))
+        .collect::<Vec<_>>();
+    assert_eq!(pins.len(), 4);
+    for (i, row) in pins.iter().enumerate() {
+        assert_eq!(row.contains("SDA"), i < 2, "{row}");
+        assert_eq!(row.contains("ALERT"), i >= 2, "{row}");
+    }
+    assert!(
+        grid.iter()
+            .any(|r| r[0] == "ISD" && r.ends_with(&["0.15", "0.35", "µA"]))
+    );
+    assert_eq!(d.table(16, 0)[1][6..], ["Register Bits", "Register Bits"]);
+    assert_eq!(d.table(17, 1)[2][7], "(1)");
+}
+
+#[test]
+fn continued_gpio_tables_reuse_real_headers() {
+    let (Some(a), Some(b)) = (rp20(), rp23()) else {
+        return;
+    };
+    for (n, first, last) in [(19, "9", "33"), (542, "23", "47")] {
+        let table = b.table(n, 0);
+        assert_eq!(table[0][0], "GPIO");
+        for i in 0..12 {
+            assert_eq!(table[0][i + 1], format!("F{i}"));
+        }
+        assert_eq!(&table[1][..2], [first, ""]);
+        assert_eq!(table.last().unwrap()[0], last);
+    }
+    assert!(a.caption(a.items(14, "tables")[1]).starts_with("Table 2."));
+    assert_eq!(a.table(232, 0).len(), 31);
+}
+
+#[test]
+fn exponents_and_stacked_fractions_are_text() {
+    let (Some(d), Some(p)) = (rp23(), tps()) else {
+        return;
+    };
+    let s = d.page(22);
+    for token in ["2^5", "2^4", "log2", "RAM/16 kB", "nonvolatile/128 kB"] {
+        assert!(s.contains(token), "{token}: {s}");
+    }
+    let s = d.page(823);
+    for token in [
+        "divisor of n will",
+        "every n,",
+        "f/n",
+        "n + f/256",
+        "n cycles to n + 1",
+    ] {
+        assert!(s.contains(token), "{token}: {s}");
+    }
+    let labels = d.labels(823, "Figure 56.");
+    assert!(labels.contains(&"2") && labels.contains(&".5"));
+    assert!(
+        p.page(17)
+            .contains("tFALL = – (RDIS) × CL × ln (V10% / V90%)")
+    );
+}
