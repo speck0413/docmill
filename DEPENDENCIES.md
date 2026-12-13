@@ -19,7 +19,13 @@ Direct uses
 * unicode-normalization decodes styled mathematical letters and provides NFKC for the evaluator.
 * serde derives the agent index schema. serde_json represents DoclingDocument
   nodes, writes JSON exports and reads reference metadata.
-* sha2 hashes inputs and raw image pixels.
+* sha2 hashes inputs and raw image pixels and verifies extracted originals.
+* docmill-library uses miniz_oxide 0.9.1 for independently bounded raw
+  DEFLATE blocks and crc32fast for checksummed records, links and inverted
+  lists. unicode-normalization folds engineering text, serde and serde_json
+  encode metadata, and thiserror defines library errors. The CLI uses
+  base64 for JSON original bytes. The library tests generate a small PDF
+  with lopdf. All are already in the locked offline graph.
 
 * hayro renders PDFs with vello_cpu, including vector paths, embedded
   bitmaps and glyphs. hayro-font includes PDFium/Foxit fonts and hayro-cmap

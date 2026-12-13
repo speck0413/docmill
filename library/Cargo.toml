@@ -1,0 +1,19 @@
+[package]
+name = "docmill-library"
+version.workspace = true
+edition = "2024"
+license = "MIT"
+description = "Single-file, offline attachment storage and retrieval for docmill"
+
+[dependencies]
+docmill = { path = "../docmill" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+sha2 = "0.11"
+miniz_oxide = "0.9"
+crc32fast = "1"
+unicode-normalization = "0.1"
+
+[dev-dependencies]
+lopdf = { version = "0.47", default-features = false }
