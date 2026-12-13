@@ -86,7 +86,11 @@ No page detector is needed. Port the following backend/ paths.
    predictions, matches hyperlinks and sanitizes lines including conditional
    dehyphenation and ligatures. Then reading_order orders assembled siblings,
    predicts caption and footnote associations and merges, and materializes
-   the document. These geometry rules do not require neural weights. Start
+   the document. In models/postprocessing/reading_order_rb.py the predictor
+   separates page headers and footers, converts regions to bottom-left
+   coordinates, builds left/right and up/down adjacency maps, optionally
+   widens boxes horizontally within separators, then orders graph heads and
+   traverses neighbors. These geometry rules need no neural weights. Start
    with column order, line joining and proximity. Heading hierarchy and
    script position are separate refinements. Code/formula recognition,
    picture classification and descriptions are optional enrichments.
