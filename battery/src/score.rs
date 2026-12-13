@@ -359,6 +359,17 @@ pub fn score(c: &Case, observed: Option<&Page>) -> (Score, Vec<String>) {
             }
             if known {
                 for a in &p.links {
+                    if a.len() == 2
+                        && a[0] == "interval"
+                        && p.spans.iter().any(|(t, x, y)| {
+                            a[1] == *t
+                                && c.figures.iter().flat_map(|f| &f.spans).any(|(n, l, r)| {
+                                    norm(t) == norm(n) && (x - l).abs() <= 3. && (y - r).abs() <= 3.
+                                })
+                        })
+                    {
+                        continue;
+                    }
                     if !c
                         .figures
                         .iter()

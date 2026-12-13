@@ -358,6 +358,7 @@ pub(super) fn composite(p: &mut Plate, r: &mut Rng) {
     });
     p.figure(Figure {
         rect: [358., 365., 527., 651.],
+        spans: vec![(dim.clone(), 358., 527.)],
         labels: vec![dim],
         ..Figure::default()
     });
@@ -376,6 +377,7 @@ pub(super) fn landscape(p: &mut Plate, r: &mut Rng) {
     p.text("B", 14., 585., 529., "Dimensioned outline");
     p.label(450., 564., "All units mm");
     let mut labels = strings(&["Dimensioned outline", "All units mm"]);
+    let mut spans = vec![];
     for (i, y) in [120., 335.].into_iter().enumerate() {
         let l = r.range(102., 135.);
         let u = l + r.range(280., 350.);
@@ -393,6 +395,7 @@ pub(super) fn landscape(p: &mut Plate, r: &mut Rng) {
         arrow(p, l, y - 39., u, true);
         let span = format!("{}.{} ± 0.1", 45 + r.int(34), r.int(9));
         p.label(l + 100., y - 46., &span);
+        spans.push((span.clone(), l, u));
         labels.push(span);
         p.rect(588., y, 122., ht);
         for k in 0..6 {
@@ -402,6 +405,7 @@ pub(super) fn landscape(p: &mut Plate, r: &mut Rng) {
     p.figure(Figure {
         rect: [20., 19., 772., 593.],
         labels,
+        spans,
         ..Default::default()
     });
     p.case.no_tables = true;
@@ -640,8 +644,15 @@ pub(super) fn stages(p: &mut Plate, r: &mut Rng) {
         let x = r.range(99., 155.);
         let y = 130. + k as f32 * 168.;
         p.rect(x + 102., y, 146., 110.);
-        let name = format!("Stage {}", k + 1);
-        p.text("H", 10., x + 147., y + 53., &name);
+        let name = if k == 1 {
+            p.text("M", 9., x + 153., y + 49., "LOW-PASS");
+            p.text("M", 9., x + 158.4, y + 61., "FILTER");
+            "LOW-PASS FILTER".to_owned()
+        } else {
+            let name = format!("Stage {}", k + 1);
+            p.text("H", 10., x + 147., y + 53., &name);
+            name
+        };
         let sig = format!("IN{}", k + 1);
         arrow(p, x, y + 32., x + 102., false);
         p.label(x + 37., y + 24., &sig);
