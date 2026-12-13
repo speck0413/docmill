@@ -238,9 +238,42 @@ pub(super) fn assemble(d: &mut Document, c: &mut Canvas, pdf: &RenderPdf, base: 
         }
     }
     let mut clusters = post::process(page, &visible);
+    // Recover edge labels whose centres lie inside a detected picture
+    // but whose estimated em boxes extend just beyond the crop.
+    let mut absorbed = vec![false; clusters.len()];
+    for i in 0..clusters.len() {
+        let r = &clusters[i];
+        if r.label != Text || r.cells.is_empty() || r.cells.len() > 3 {
+            continue;
+        }
+        if let Some(j) = clusters.iter().position(|p| {
+            p.label == Picture
+                && r.cells
+                    .iter()
+                    .all(|&k| figures::inside(p.rect, page.cells[k].bbox))
+                && post::coverage(r.rect, p.rect) > 0.4
+        }) {
+            clusters[j].rect = figures::union(clusters[j].rect, clusters[i].rect);
+            absorbed[i] = true;
+        }
+    }
+    let mut remove = absorbed.into_iter();
+    clusters.retain(|_| !remove.next().unwrap());
+
     // The reduced detector sometimes classifies a short numbered
     // caption as ordinary prose, especially on sparse vector pages.
     for item in &mut clusters {
+        if item.label == Caption
+            && item.cells.first().is_some_and(|&i| {
+                let t = &page.cells[i].text;
+                t.split_whitespace()
+                    .next()
+                    .is_some_and(|s| matches!(s, "Figure" | "Table" | "Fig."))
+                    && !super::captions::numbered(t)
+            })
+        {
+            item.label = Text;
+        }
         if matches!(item.label, Text | Section)
             && item
                 .cells

@@ -1,3 +1,5 @@
+pub(super) mod captions;
+mod continuations;
 mod labels;
 mod reading;
 use super::*;
@@ -327,6 +329,35 @@ fn grids(parts: &mut Vec<Part>, rules: &[[f32; 4]], out: &mut Vec<Placed>) {
         if ys.len() < 3 {
             continue;
         }
+        // A fragmented or open bottom border need not terminate the
+        // grid. Look for a common end to both side rails and at least
+        // one interior divider, with a populated band just below it.
+        let last = ys[ys.len() - 1];
+        let edge: Vec<_> = vertical
+            .iter()
+            .filter(|[x, t, _, b]| {
+                *x >= left - 2.
+                    && *x <= right + 2.
+                    && *t <= last + 1.
+                    && *b > last + 4.
+                    && *b - last < (last - ys[ys.len() - 2]) * 2.5
+            })
+            .collect();
+        if let Some(end) = edge.iter().find(|p| (left - p[0]).abs() < 2.).map(|p| p[3])
+            && edge
+                .iter()
+                .any(|p| (right - p[0]).abs() < 2. && (p[3] - end).abs() < 1.)
+            && edge
+                .iter()
+                .any(|p| p[0] > left + 4. && p[0] < right - 4. && (p[3] - end).abs() < 1.)
+            && parts
+                .iter()
+                .filter(|p| p.x >= left - 1. && p.x < right && p.y > last && p.y < end)
+                .count()
+                >= 2
+        {
+            ys.push(end);
+        }
         // Split successive tables where the vertical borders stop.
         let mut start = 0;
         for i in 1..=ys.len() {
@@ -370,7 +401,26 @@ fn grids(parts: &mut Vec<Part>, rules: &[[f32; 4]], out: &mut Vec<Placed>) {
                     covered += (b - a.max(cursor)).max(0.);
                     cursor = cursor.max(b)
                 }
-                if covered > (bottom - top) * 0.25
+                // A short internal divider may split just one parameter
+                // into two independently ruled sub-rows. Require multiple
+                // labels set against that divider and a T-junction.
+                let subcolumn = covered > 20.
+                    && col.iter().any(|&[_, t, _, b]| {
+                        t > top
+                            && b < bottom
+                            && b - t > 20.
+                            && joined
+                                .iter()
+                                .any(|&[l, y, ..]| (l - x).abs() < 1. && y > t + 3. && y < b - 3.)
+                            && parts
+                                .iter()
+                                .filter(|p| p.y > t && p.y < b && (p.x - x - 2.).abs() < 1.2)
+                                .take(2)
+                                .count()
+                                == 2
+                    });
+                if subcolumn
+                    || covered > (bottom - top) * 0.25
                     || col.iter().any(|[_, y, _, b]| {
                         *y >= top - 1.
                             && *y < bounds[1] + 1.
@@ -465,6 +515,20 @@ fn grids(parts: &mut Vec<Part>, rules: &[[f32; 4]], out: &mut Vec<Placed>) {
                         .partition_point(|x| *x <= p.x + 1.)
                         .saturating_sub(1)
                         .min(xs.len() - 2);
+                    // A centred bit-field label crossing a missing ruling
+                    // belongs to both positions. Blank, unruled limits on
+                    // either side of a numeric value must stay blank.
+                    if col + 1 < xs.len() - 1
+                        && p.t.chars().any(char::is_alphabetic)
+                        && p.x < xs[col + 1] - 1.
+                        && p.end > xs[col + 1] + 1.
+                        && (p.x + p.end - xs[col] - xs[col + 2]).abs() < 3.
+                        && !vertical.iter().any(|&[x, t, _, b]| {
+                            (x - xs[col + 1]).abs() < 1.5 && t < p.y && b > p.y
+                        })
+                    {
+                        join(&mut grid[ri][col + 1], &p.t);
+                    }
                     join(&mut grid[ri][col], &p.t);
                 }
             }
@@ -631,10 +695,7 @@ fn flow(rows: Vec<Vec<Part>>, base: f32, out: &mut Vec<Block>, bounds: &mut Vec<
         });
         let t = p.t.clone();
         let old = out.len();
-        let caption = ["Table ", "Figure ", "Fig. "].iter().any(|s| {
-            p.t.strip_prefix(s)
-                .is_some_and(|s| s.starts_with(char::is_numeric))
-        });
+        let caption = captions::numbered(&p.t);
         let heading = !p.t.contains(".....")
             && (p.size > base * 1.32
                 || p.bold
@@ -644,7 +705,7 @@ fn flow(rows: Vec<Vec<Part>>, base: f32, out: &mut Vec<Block>, bounds: &mut Vec<
                             && p.t.chars().any(char::is_alphabetic)
                             && row.len() == 1
                             && !p.t.ends_with(':')));
-        if caption && !(heading && p.t.split_whitespace().count() == 2) {
+        if caption {
             out.push(Block::Caption(t))
         } else if heading {
             if let Some(Block::Heading(_, s)) = out.last_mut()
@@ -773,6 +834,10 @@ pub(super) fn assemble(d: &mut Document, cs: Vec<Canvas>, pdf: Option<&RenderPdf
         );
         d.pages.push(page)
     }
+    for page in &mut d.pages {
+        captions::combine(page);
+    }
+    continuations::carry_headers(&mut d.pages);
     compact_assets(d);
 }
 

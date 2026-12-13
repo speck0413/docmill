@@ -293,27 +293,9 @@ pub(super) fn extract(
             if y < cap.bbox[1] {
                 order = (cap.bbox[1] / 16.).round() * 16. + x / c.page.width;
             }
-            let mut title = words(&cap.text);
-            c.regions.push(cap.bbox);
-            let mut end = cap.bbox[3];
-            for p in &c.page.cells {
-                let [a, h, b, k] = p.bbox;
-                if h > end
-                    && h - end < cap.size * 0.8
-                    && (y < cap.bbox[1] || k <= y)
-                    && (p.size - cap.size).abs() < 0.2
-                    && ((a - cap.bbox[0]).abs() < 2.
-                        || (a + b - cap.bbox[0] - cap.bbox[2]).abs() < 8.)
-                    && !caption(p)
-                    && !p.text.starts_with("Table ")
-                {
-                    title.push(' ');
-                    title.push_str(&words(&p.text));
-                    end = k;
-                    c.regions.push(p.bbox);
-                }
-            }
-            out.push((order, Block::Caption(title), cap.bbox));
+            let (title, rect) = layout::captions::title(&c.page, cap, y);
+            c.regions.push(rect);
+            out.push((order, Block::Caption(title), rect));
         }
         for cell in &c.page.cells {
             if caption(cell) && inside(r, cell.bbox) && cap.is_none_or(|c| c.bbox != cell.bbox) {
