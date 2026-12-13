@@ -1,7 +1,9 @@
 //! Match numbered captions to painted frames or the band of graphics above them.
 pub(super) mod drawings;
+pub(super) mod images;
 pub(super) mod panels;
 use super::*;
+pub(super) use images::Crops;
 type Rect = [f32; 4];
 pub(super) fn inside([l, t, r, b]: Rect, [x, y, u, v]: Rect) -> bool {
     (l..=r).contains(&((x + u) * 0.5)) && (t..=b).contains(&((y + v) * 0.5))
@@ -254,25 +256,13 @@ pub(super) fn uncaptioned(c: &Canvas) -> Vec<Rect> {
     out
 }
 
-pub(super) fn crop(img: &image::RgbImage, [x, y, u, v]: Rect) -> Option<image::DynamicImage> {
-    let l = (2. * x - 3.) as u32;
-    let t = (2. * y - 3.) as u32;
-    let right = img.width().min((u * 2. + 3.) as u32);
-    let bottom = img.height().min((v * 2. + 3.) as u32);
-    (right > l && bottom > t).then(|| {
-        image::imageops::crop_imm(img, l, t, right - l, bottom - t)
-            .to_image()
-            .into()
-    })
-}
 pub(super) fn extract(
     d: &mut Document,
     c: &mut Canvas,
-    pdf: Option<&RenderPdf>,
+    crops: &mut Crops,
     panels: Option<Vec<(usize, Rect)>>,
 ) -> Vec<(f32, Block, Rect)> {
     let mut out = vec![];
-    let mut image = None;
     let mut regions = vec![];
     let mut notes = vec![];
     let framed = panels.is_some();
@@ -337,15 +327,9 @@ pub(super) fn extract(
         if c.regions.iter().any(|a| inside(*a, r)) {
             continue;
         }
-        let Some(pdf) = pdf else { break };
-        let img = match image.get_or_insert_with(|| raster(pdf, c.page.number.unwrap(), 2.)) {
-            Ok(p) => p,
-            Err(e) => {
-                d.warnings.push(e.to_string());
-                break;
-            }
+        let Some((crop, viewport)) = crops.paint(d, r) else {
+            continue;
         };
-        let Some(crop) = crop(img, r) else { continue };
         let [x, y, _, _] = r;
         let mut order = y;
         if let Some(cap) = cap {
@@ -363,7 +347,7 @@ pub(super) fn extract(
                 out.push((order, Block::Caption(words(&cell.text)), cell.bbox))
             }
         }
-        out.push((order, d.image(Some(crop)), r));
+        out.push((order, crop, viewport));
         if let Some(i) = notes.iter().position(|(b, _)| *b == r) {
             for (note, rect) in notes.swap_remove(i).1 {
                 c.regions.push(rect);

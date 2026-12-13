@@ -648,17 +648,22 @@ pub(super) fn assemble(
                         && cell.bbox[1] > height * 0.92
                         && cell.size <= base * 1.1
             };
+            let mut crops = figures::Crops::new(pdf, &c.page);
+            if pdf.is_some() {
+                figures::images::consolidate(&mut c);
+            }
             let panels = figures::panels::find(&c);
             #[cfg(feature = "full")]
-            if let Some(pdf) = pdf
+            if pdf.is_some()
                 && panels.is_none()
-                && learned::assemble(d, &mut c, pdf, base, running)
+                && learned::assemble(d, &mut c, &mut crops, base, running)
             {
                 finish_page(d, c.page, &c.rules);
                 options.completed(d.pages.len(), count)?;
                 continue;
             }
-            let mut placed = figures::extract(d, &mut c, pdf, panels);
+            let mut placed = figures::extract(d, &mut c, &mut crops, panels);
+            crops.remaining(d, &mut c);
             let mut page = c.page;
             placed.extend(c.pics.into_iter().map(|(r, b)| (r[1], b, r)));
             for cell in &page.cells {

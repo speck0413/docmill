@@ -302,7 +302,7 @@ fn numbered_caption(title: &str) -> bool {
 pub(super) fn assemble(
     d: &mut Document,
     c: &mut Canvas,
-    pdf: &RenderPdf,
+    crops: &mut figures::Crops,
     base: f32,
     running: impl Fn(&Cell, f32) -> bool,
 ) -> bool {
@@ -357,6 +357,7 @@ pub(super) fn assemble(
         return false;
     }
     let mut visible = c.detected.clone();
+    visible.retain(|r| post::LABELS[r.label] != Picture || !figures::images::ornament(c, r.rect));
     // On sparse charts, expand to the native stroke and axis-label bounds.
     // Do this before assignment to avoid emitting the axis title as a heading.
     if page.cells.len() < 10 && !visible.iter().any(|r| post::LABELS[r.label] == Caption) {
@@ -544,29 +545,23 @@ pub(super) fn assemble(
     for &i in matched.iter().flatten() {
         skip[i] = true
     }
-    let mut image = None;
     let (mut items, mut bounds): (Vec<_>, Vec<_>) = furniture.into_iter().unzip();
     for (i, r) in clusters.iter().enumerate() {
         if skip[i] {
             continue;
         }
+        let mut viewport = r.rect;
         let mut blocks = vec![];
         if let Some(j) = matched[i] {
             blocks.push(Block::Caption(text(page, &clusters[j])))
         }
         match r.label {
             Picture => {
-                let img = match image.get_or_insert_with(|| raster(pdf, page.number.unwrap(), 2.)) {
-                    Ok(img) => img,
-                    Err(e) => {
-                        d.warnings.push(e.to_string());
-                        return false;
-                    }
-                };
-                let Some(crop) = figures::crop(img, r.rect) else {
+                let Some((crop, rect)) = crops.paint(d, r.rect) else {
                     continue;
                 };
-                blocks.push(d.image(Some(crop)));
+                viewport = rect;
+                blocks.push(crop);
             }
             Table | Index => blocks.extend(table(c, r, base)),
             Code => {
@@ -638,19 +633,20 @@ pub(super) fn assemble(
                 next_note += 1;
                 clusters[next_note - 1].rect
             } else {
-                r.rect
+                viewport
             });
         }
         items.extend(blocks);
     }
-    for (rect, b) in c.pics.drain(..) {
-        if !clusters
+    c.pics.retain(|(rect, _)| {
+        !clusters
             .iter()
-            .any(|p| p.label == Picture && figures::inside(p.rect, rect))
-        {
-            bounds.push(rect);
-            items.push(b);
-        }
+            .any(|p| p.label == Picture && figures::inside(p.rect, *rect))
+    });
+    crops.remaining(d, c);
+    for (rect, b) in c.pics.drain(..) {
+        bounds.push(rect);
+        items.push(b);
     }
     c.page.bounds = bounds;
     c.page.blocks = items;
