@@ -5,7 +5,7 @@ mod eval;
 mod library;
 const HELP: &str = "docmill convert <file> [options]
 docmill eval <REFERENCE> [-o EVAL.md]
-docmill lib <file> add|list|search|read|raw|rm [--json]   See docmill lib --help
+docmill lib <file> add|import|list|search|read|raw|rm [--json]   See docmill lib --help
 docmill --version
 
 Conversion options

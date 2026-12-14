@@ -1,9 +1,12 @@
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use docmill_library::{AddOptions, Kind, Library, Read, SearchOptions, Source};
+use docmill_library::{
+    AddOptions, Converted, DocumentInfo, Kind, Library, Read, SearchOptions, Source,
+};
 use serde_json::json;
 use std::{
     ffi::OsString,
+    fs,
     io::{self, Write},
     path::Path,
 };
@@ -11,6 +14,8 @@ use std::{
 const HELP: &str = "docmill lib FILE COMMAND [--json]
 
   add PATH [--name NAME] [--by-reference] [--max-bytes N] [--max-pages N]
+  add MARKDOWN --index INDEX.json [--original PATH] [--name NAME]
+  import OTHER_FILE
   list
   search QUERY [--doc ID] [--pages A-B] [--kind table|figure|text] [--limit N]
   read ID (--page P | --lines A-B | --table T | --figure F | --chunk C)
@@ -18,7 +23,12 @@ const HELP: &str = "docmill lib FILE COMMAND [--json]
   raw ID [-o PATH]
   rm ID
 
-Add creates a collection if absent. Each add gets a new numeric document ID.
+Add and import create a collection if absent and append to an existing one
+without converting its documents again. Each document gets a new numeric ID.
+With --index, add stores Markdown and the agent index written by 'docmill
+convert --index' as they are. Add converts with --image-export-mode
+placeholder --page-markers --compact-tables. Without --original, no original
+is stored and raw fails. Import copies all documents of another collection.
 Pages, lines and chunks start at one. Ranges include both ends. Table and
 figure IDs use the agent index (e.g. '#/tables/0' or 0). Search defaults to
 5 results. Read defaults to 4096 bytes. Raw writes original bytes to stdout,
@@ -65,8 +75,19 @@ fn dispatch(os: &[OsString], json: bool) -> Result<()> {
         bail!(HELP)
     };
     let path = Path::new(file);
-    if *cmd == "add" {
-        return add(path, rest, json);
+    match (*cmd, rest) {
+        ("add", _) => return add(path, rest, json),
+        ("import", [other]) => {
+            let other = Library::open(other).with_context(|| format!("open {other}"))?;
+            let docs = open_or_create(path)?.import(&other, &AddOptions::default())?;
+            if json {
+                println!("{}", serde_json::to_string(&docs)?)
+            } else {
+                docs.iter().for_each(added);
+            }
+            return Ok(());
+        }
+        _ => {}
     }
     let lib = Library::open(path).with_context(|| format!("open {file}"))?;
     match (*cmd, rest) {
@@ -85,6 +106,8 @@ fn dispatch(os: &[OsString], json: bool) -> Result<()> {
                         d.chunks,
                         if d.reference.is_some() {
                             "  [reference]"
+                        } else if !d.has_original {
+                            "  [no original]"
                         } else {
                             ""
                         }
@@ -147,11 +170,15 @@ fn add(path: &Path, rest: &[&str], json: bool) -> Result<()> {
         bail!(HELP)
     };
     let mut name = None;
+    let mut index = None;
+    let mut original = None;
     let mut options = AddOptions::default();
     let mut flags = flags.iter().copied();
     while let Some(flag) = flags.next() {
         match flag {
             "--name" => name = Some(value(&mut flags, flag)?),
+            "--index" => index = Some(value(&mut flags, flag)?),
+            "--original" => original = Some(value(&mut flags, flag)?),
             "--by-reference" => options.by_reference = true,
             "--max-bytes" => options.max_bytes = Some(value(&mut flags, flag)?.parse()?),
             "--max-pages" => options.max_pages = Some(value(&mut flags, flag)?.parse()?),
@@ -160,25 +187,64 @@ fn add(path: &Path, rest: &[&str], json: bool) -> Result<()> {
     }
     let input = Path::new(input);
     ensure!(input.is_file(), "missing input file {}", input.display());
-    let lib = if path.try_exists()? {
-        Library::open(path)?
+    ensure!(
+        index.is_some() || original.is_none(),
+        "--original needs --index"
+    );
+    let doc = if let Some(index) = index {
+        ensure!(
+            !options.by_reference && options.max_pages.is_none(),
+            "--index takes no --by-reference or --max-pages"
+        );
+        let markdown = fs::read_to_string(input)
+            .with_context(|| format!("read Markdown {}", input.display()))?;
+        let index: docmill::AgentIndex = serde_json::from_slice(
+            &fs::read(index).with_context(|| format!("read index {index}"))?,
+        )
+        .with_context(|| format!("parse index {index}"))?;
+        let original = original
+            .map(|p| fs::read(p).with_context(|| format!("read original {p}")))
+            .transpose()?;
+        let name = match name {
+            Some(name) => name,
+            None => Path::new(&index.source.file_name)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .context("index has no file name; use --name")?,
+        };
+        let converted = Converted {
+            name,
+            markdown: &markdown,
+            index: &index,
+            original: original.as_deref(),
+        };
+        open_or_create(path)?.add_converted(converted, &options)?
+    } else if let Some(label) = name {
+        open_or_create(path)?.add(Source::Path(input), label, &options)?
     } else {
-        Library::create(path)?
-    };
-    let doc = if let Some(label) = name {
-        lib.add(Source::Path(input), label, &options)?
-    } else {
-        lib.add_path(input, &options)?
+        open_or_create(path)?.add_path(input, &options)?
     };
     if json {
         println!("{}", serde_json::to_string(&doc)?)
     } else {
-        println!(
-            "{} pp  doc {}  {}  {} chunks",
-            doc.pages, doc.id, doc.name, doc.chunks
-        );
+        added(&doc);
     }
     Ok(())
+}
+
+fn added(doc: &DocumentInfo) {
+    println!(
+        "{} pp  doc {}  {}  {} chunks",
+        doc.pages, doc.id, doc.name, doc.chunks
+    );
+}
+
+fn open_or_create(path: &Path) -> Result<Library> {
+    Ok(if path.try_exists()? {
+        Library::open(path)?
+    } else {
+        Library::create(path)?
+    })
 }
 
 fn read(lib: &Library, id: u32, args: &[&str], json: bool) -> Result<()> {

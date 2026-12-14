@@ -122,3 +122,118 @@ fn lib_commands_support_agents_and_json() {
     run(&["rm", "2"], true);
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn lib_add_appends_and_import_and_converted_adds_skip_conversion() {
+    let dir = std::env::temp_dir().join(format!("docmill-library-import-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let run = |args: &[&str], ok: bool| {
+        let output = Command::new(env!("CARGO_BIN_EXE_docmill"))
+            .current_dir(&dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.success(), ok, "{args:?} {output:?}");
+        output
+    };
+    let json = |args: &[&str]| serde_json::from_slice::<Value>(&run(args, true).stdout).unwrap();
+    let first = b"Pin,Limit\nPORT_A,35uA\n";
+    let second = b"Name,Value\nVALUE_9,3mA\n";
+    fs::write(dir.join("a.csv"), first).unwrap();
+    fs::write(dir.join("b.csv"), second).unwrap();
+    json(&["lib", "t.dml", "add", "a.csv", "--json"]);
+    let before = fs::read(dir.join("t.dml")).unwrap();
+    json(&["lib", "t.dml", "add", "b.csv", "--json"]);
+    // The second add appended. The first document's bytes did not move.
+    assert_eq!(
+        &fs::read(dir.join("t.dml")).unwrap()[..before.len()],
+        before
+    );
+    run(
+        &[
+            "convert",
+            "b.csv",
+            "--index",
+            "--image-export-mode",
+            "placeholder",
+            "--page-markers",
+            "--compact-tables",
+            "-o",
+            "out",
+        ],
+        true,
+    );
+    let bare = json(&[
+        "lib",
+        "t.dml",
+        "add",
+        "out/b.md",
+        "--index",
+        "out/b.index.json",
+        "--json",
+    ]);
+    assert_eq!(bare["id"], 3);
+    assert_eq!(bare["name"], "b.csv");
+    assert_eq!(bare["has_original"], false);
+    assert_eq!(bare["size"], 0);
+    let refused = run(&["lib", "t.dml", "raw", "3", "--json"], false);
+    let error = serde_json::from_slice::<Value>(&refused.stderr).unwrap();
+    assert!(
+        error["error"]
+            .as_str()
+            .unwrap()
+            .contains("without its original")
+    );
+    let plain = String::from_utf8(run(&["lib", "t.dml", "list"], true).stdout).unwrap();
+    assert!(plain.contains("[no original]"), "{plain}");
+    let full = json(&[
+        "lib",
+        "t.dml",
+        "add",
+        "out/b.md",
+        "--index",
+        "out/b.index.json",
+        "--original",
+        "b.csv",
+        "--name",
+        "again.csv",
+        "--json",
+    ]);
+    assert_eq!(full["has_original"], true);
+    assert_eq!(run(&["lib", "t.dml", "raw", "4"], true).stdout, second);
+    run(
+        &[
+            "lib",
+            "t.dml",
+            "add",
+            "out/b.md",
+            "--index",
+            "out/b.index.json",
+            "--original",
+            "a.csv",
+        ],
+        false,
+    );
+    run(
+        &["lib", "t.dml", "add", "a.csv", "--original", "a.csv"],
+        false,
+    );
+
+    let imported = json(&["lib", "u.dml", "import", "t.dml", "--json"]);
+    let listed = json(&["lib", "t.dml", "list", "--json"]);
+    assert_eq!(imported, listed);
+    assert_eq!(run(&["lib", "u.dml", "raw", "1"], true).stdout, first);
+    assert_eq!(run(&["lib", "u.dml", "raw", "2"], true).stdout, second);
+    run(&["lib", "u.dml", "raw", "3"], false);
+    for id in ["1", "2", "3", "4"] {
+        assert_eq!(
+            run(&["lib", "t.dml", "read", id, "--page", "1"], true).stdout,
+            run(&["lib", "u.dml", "read", id, "--page", "1"], true).stdout
+        );
+    }
+    let again = json(&["lib", "u.dml", "import", "t.dml", "--json"]);
+    assert_eq!(again[0]["id"], 5);
+    run(&["lib", "u.dml", "import", "u.dml"], false);
+    run(&["lib", "u.dml", "import", "missing.dml"], false);
+    fs::remove_dir_all(dir).unwrap();
+}
