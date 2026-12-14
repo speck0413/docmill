@@ -42,7 +42,8 @@ Direct uses
 * rten runs the OCR models (ONNX) on the CPU in pure Rust, with
   rten-tensor for their inputs and outputs. It is in both builds: the
   default build loads the models from DOCMILL_MODELS at run time when
-  present. rten lists wasm-bindgen for WebAssembly targets only.
+  present. rten lists wasm-bindgen for WebAssembly targets only. rayon,
+  already in rten's graph, recognizes several pages or pictures at once.
 * PP-OCRv6 small text detection and recognition (PaddleOCR, converted to
   ONNX by RapidOCR) are Apache-2.0. See NOTICE. The full build embeds them.
 * docling-project/docling-layout-heron is Apache-2.0. See NOTICE for
