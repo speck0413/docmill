@@ -77,6 +77,7 @@ pub struct Store {
     pub file: File,
     end: u64,
     high: DocId,
+    version: u32,
 }
 
 fn depth(high: DocId) -> u32 {
@@ -125,7 +126,7 @@ impl Store {
             return Err(Error::Corrupt("wrong file signature"));
         }
         let version = u32le(&header[12..]);
-        if version != crate::FORMAT_VERSION {
+        if !(crate::MIN_FORMAT_VERSION..=crate::FORMAT_VERSION).contains(&version) {
             return Err(Error::Version(version));
         }
         let mut end = START;
@@ -176,7 +177,12 @@ impl Store {
         if !write {
             file.unlock()?;
         }
-        Ok(Self { file, end, high })
+        Ok(Self {
+            file,
+            end,
+            high,
+            version,
+        })
     }
 
     fn root(&self) -> u64 {
@@ -203,6 +209,12 @@ impl Store {
     }
 
     pub fn get(&self, id: DocId) -> Result<crate::storage::Record> {
+        Ok(self.locate(id)?.1)
+    }
+
+    /// The record and its absolute address. Document-local data occupies
+    /// `[record.base, address)`.
+    pub fn locate(&self, id: DocId) -> Result<(u64, crate::storage::Record)> {
         if id == 0 || id > self.high {
             return Err(Error::NotFound(id));
         }
@@ -213,7 +225,7 @@ impl Store {
                 return Err(Error::NotFound(id));
             }
         }
-        self.record(pos, id)
+        Ok((pos, self.record(pos, id)?))
     }
 
     fn record(&self, pos: u64, id: DocId) -> Result<crate::storage::Record> {
@@ -231,6 +243,11 @@ impl Store {
         let r: crate::storage::Record = serde_json::from_slice(&bytes)?;
         if r.info.id != id || r.base > pos || r.base < START {
             return Err(Error::Corrupt("record address or id"));
+        }
+        if !r.info.has_original
+            && (self.version < 2 || r.info.reference.is_some() || r.info.size != 0)
+        {
+            return Err(Error::Corrupt("document without original"));
         }
         Ok(r)
     }
@@ -283,6 +300,9 @@ impl Store {
         if meta.len() > META_LIMIT {
             return Err(Error::Limit("document metadata too large"));
         }
+        if !record.info.has_original {
+            self.upgrade()?;
+        }
         self.begin()?;
         for block in original.chunks(1 << 20).chain(derived.chunks(1 << 20)) {
             opts.check()?;
@@ -299,6 +319,21 @@ impl Store {
         self.get(id)?;
         self.begin()?;
         self.commit(id, 0, &Default::default())
+    }
+
+    // Version 1 cannot describe a document without its original. Only the
+    // low byte of the version changes, from 1 to 2, so a torn write is
+    // impossible. Both values describe every committed transaction, so a
+    // crash after this sync leaves a valid version 2 file.
+    fn upgrade(&mut self) -> Result<()> {
+        if self.version >= 2 {
+            return Ok(());
+        }
+        self.file.seek(SeekFrom::Start(12))?;
+        self.file.write_all(&[2])?;
+        self.file.sync_all()?;
+        self.version = 2;
+        Ok(())
     }
 
     fn begin(&mut self) -> Result<()> {

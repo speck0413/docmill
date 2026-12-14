@@ -34,7 +34,7 @@ fn array(data: &[u8], descriptor: &Value) -> Vec<u8> {
 }
 
 #[test]
-fn independently_follow_v1_to_the_original_text_and_postings() {
+fn independently_follow_v2_to_the_original_text_and_postings() {
     let tmp = support::Temp::new();
     let library = Library::create(tmp.file()).unwrap();
     library
@@ -49,7 +49,7 @@ fn independently_follow_v1_to_the_original_text_and_postings() {
         .unwrap();
     library.remove(1).unwrap();
     let bytes = fs::read(tmp.file()).unwrap();
-    assert_eq!(&bytes[..16], b"DOCMILL-LIB\0\x01\0\0\0");
+    assert_eq!(&bytes[..16], b"DOCMILL-LIB\0\x02\0\0\0");
     let mut start = 16;
     for high in [1, 2, 2] {
         let link = &bytes[start..start + 16];
@@ -77,6 +77,7 @@ fn independently_follow_v1_to_the_original_text_and_postings() {
     assert_eq!(crc32fast::hash(json) as usize, n32(&rec[4..]));
     let meta: Value = serde_json::from_slice(json).unwrap();
     assert_eq!(meta["info"]["id"], 2);
+    assert_eq!(meta["info"]["has_original"], true);
     let base = number(&meta["base"]);
     assert_eq!(
         &bytes[base - number(&meta["info"]["size"])..base],

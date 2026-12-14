@@ -317,3 +317,81 @@ fn large_directory_and_multi_block_postings() {
     }
     eprintln!("200 1-K-document reads {:?}", now.elapsed());
 }
+
+// Each prefix of a file being appended to, by add, add_converted or import,
+// opens with the last complete document and accepts the next append.
+#[test]
+fn a_cut_append_or_import_keeps_the_old_documents() {
+    use docmill_library::Converted;
+    let tmp = Temp::new();
+    let opts = AddOptions::default();
+    let from = Library::create(tmp.0.join("from.dml")).unwrap();
+    from.add_bytes(b"# Imported\n\nIMPORTED_ONE", "one.md", &opts)
+        .unwrap();
+    from.add_bytes(b"Pin,Limit\nIMPORTED_TWO,3mA\n", "two.csv", &opts)
+        .unwrap();
+    // Start from a version 1 file, so the cut also crosses the header upgrade.
+    let path = tmp.file();
+    fs::write(&path, include_bytes!("fixtures/v1.dml")).unwrap();
+    let lib = Library::open(&path).unwrap();
+    let size = || fs::metadata(&path).unwrap().len() as usize;
+    let mut commits = vec![size()];
+    let (md, index) = docmill::convert_bytes(
+        b"Name\nCONVERTED_ONLY\n",
+        "c.csv",
+        &Library::conversion_options(),
+    )
+    .unwrap()
+    .markdown_with_index();
+    let converted = Converted {
+        name: "c.csv",
+        markdown: &md,
+        index: &index,
+        original: None,
+    };
+    lib.add_converted(converted, &opts).unwrap();
+    commits.push(size());
+    lib.import(&from, &opts).unwrap();
+    let complete = fs::read(&path).unwrap();
+    // The two imported documents are separate transactions.
+    // The header already says 2 in every cut, as after a crash that
+    // followed the upgrade but preceded the first version 2 commit.
+    assert_eq!(complete[12], 2);
+    let mut ends = vec![];
+    let mut start = commits[1];
+    while start < complete.len() {
+        let end = u64::from_le_bytes(complete[start..start + 8].try_into().unwrap()) as usize;
+        ends.push(end);
+        start = end;
+    }
+    assert_eq!(ends.len(), 2);
+    let commits = [commits[0], commits[1], ends[0], ends[1]];
+    let copy = tmp.0.join("cut.dml");
+    for n in commits[0]..=complete.len() {
+        fs::write(&copy, &complete[..n]).unwrap();
+        let cut = Library::open(&copy).unwrap();
+        let live = commits.partition_point(|end| *end <= n) - 1;
+        let docs = cut.list().unwrap();
+        assert_eq!(docs.len(), 2 + live, "cut {n} of {commits:?}");
+        assert_eq!(
+            cut.raw(1).unwrap(),
+            b"Pin,Idle current\nSENSE_EN,35uA\nPORT_B,12mA\n"
+        );
+        assert!(cut.markdown(2).unwrap().contains("RESET"));
+        if live >= 1 {
+            assert!(cut.markdown(3).unwrap().contains("CONVERTED"));
+        }
+        if live >= 3 {
+            assert_eq!(cut.raw(5).unwrap(), b"Pin,Limit\nIMPORTED_TWO,3mA\n");
+        }
+        // Only sample the slower append path.
+        if n % 97 == 0 || commits.contains(&n) {
+            let next = cut.add_bytes(b"after the cut", "next.md", &opts).unwrap();
+            assert_eq!(next.id as usize, 3 + live);
+            assert_eq!(
+                Library::open(&copy).unwrap().raw(next.id).unwrap(),
+                b"after the cut"
+            );
+        }
+    }
+}

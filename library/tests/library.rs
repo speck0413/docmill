@@ -1,5 +1,5 @@
 mod support;
-use docmill_library::{AddOptions, Error, Kind, Library, Read, SearchOptions, Source};
+use docmill_library::{AddOptions, Converted, Error, Kind, Library, Read, SearchOptions, Source};
 use std::{
     fs,
     sync::{
@@ -672,4 +672,243 @@ fn splitting_a_paragraph_keeps_measurement_and_unit_together() {
     assert_eq!(h.len(), 1);
     let chunk = lib.read(1, Read::Chunk(h[0].chunk_id), 2048).unwrap();
     assert!(chunk.text.contains("35 µA"));
+}
+
+fn converted(bytes: &[u8], name: &str) -> (String, docmill::AgentIndex) {
+    docmill::convert_bytes(bytes, name, &Library::conversion_options())
+        .unwrap()
+        .markdown_with_index()
+}
+
+// Everything a reader can observe, except the collection-local ID.
+fn snapshot(lib: &Library, id: u32) -> String {
+    let info = lib.info(id).unwrap();
+    let mut out = format!(
+        "{}\n{}\n",
+        lib.markdown(id).unwrap(),
+        lib.index(id).unwrap().json()
+    );
+    let index = lib.index(id).unwrap();
+    let mut reads = vec![];
+    for page in 1..=info.pages {
+        reads.push(lib.read(id, Read::Page(page), usize::MAX).unwrap());
+    }
+    for t in &index.tables {
+        reads.push(lib.read(id, Read::Table(&t.id), usize::MAX).unwrap());
+    }
+    for f in &index.figures {
+        reads.push(lib.read(id, Read::Figure(&f.id), usize::MAX).unwrap());
+    }
+    for c in 1..=info.chunks as u32 {
+        reads.push(lib.read(id, Read::Chunk(c), usize::MAX).unwrap());
+    }
+    for r in reads {
+        out += &format!("p{} L{}-{} {}\n", r.page, r.first_line, r.last_line, r.text);
+    }
+    out
+}
+
+#[test]
+fn import_copies_conversions_and_originals_byte_for_byte() {
+    let temp = Temp::new();
+    let source_path = temp.0.join("source.csv");
+    fs::write(&source_path, RAW).unwrap();
+    let from = Library::create(temp.0.join("from.dml")).unwrap();
+    let opts = AddOptions::default();
+    let pdf = three_pages();
+    from.add_bytes(b"dropped", "gone.md", &opts).unwrap();
+    from.add_bytes(&pdf, "circuit.pdf", &opts).unwrap();
+    from.add_bytes(SHEET.as_bytes(), "sheet.html", &opts)
+        .unwrap();
+    let reference = AddOptions {
+        by_reference: true,
+        ..Default::default()
+    };
+    from.add_path(&source_path, &reference).unwrap();
+    let (md, index) = converted(RAW, "pins.csv");
+    let bare = Converted {
+        name: "pins.csv",
+        markdown: &md,
+        index: &index,
+        original: None,
+    };
+    from.add_converted(bare, &opts).unwrap();
+    from.remove(1).unwrap();
+
+    let to = Library::create(temp.file()).unwrap();
+    to.add_bytes(b"already here", "first.md", &opts).unwrap();
+    let before = fs::read(temp.file()).unwrap();
+    let imported = to.import(&from, &opts).unwrap();
+    assert_eq!(&fs::read(temp.file()).unwrap()[..before.len()], before);
+    assert_eq!(
+        imported.iter().map(|d| d.id).collect::<Vec<_>>(),
+        [2, 3, 4, 5]
+    );
+    let sources = from.list().unwrap();
+    assert_eq!(sources.len(), 4);
+    for (old, new) in sources.iter().zip(&imported) {
+        assert_eq!(DocumentInfoNoId::from(old), DocumentInfoNoId::from(new));
+        assert_eq!(to.info(new.id).unwrap(), *new);
+        assert_eq!(snapshot(&from, old.id), snapshot(&to, new.id));
+        match from.raw(old.id) {
+            Ok(bytes) => assert_eq!(to.raw(new.id).unwrap(), bytes),
+            Err(Error::NoOriginal(_)) => {
+                assert!(matches!(to.raw(new.id), Err(Error::NoOriginal(id)) if id == new.id))
+            }
+            Err(e) => panic!("{e}"),
+        }
+    }
+    assert_eq!(to.raw(2).unwrap(), pdf);
+    assert!(to.info(4).unwrap().reference.is_some());
+    assert!(!to.info(5).unwrap().has_original);
+    let figure = to.read(2, Read::Figure("0"), 1024).unwrap();
+    assert!(figure.text.contains("SYNC7"));
+    let hits = to.search("SYNC7", &SearchOptions::default()).unwrap();
+    assert_eq!(hits[0].doc_id, 2);
+    assert_eq!(to.import_document(&from, 2, &opts).unwrap().id, 6);
+    assert_eq!(snapshot(&from, 2), snapshot(&to, 6));
+    assert!(matches!(
+        to.import_document(&from, 1, &opts),
+        Err(Error::NotFound(1))
+    ));
+    assert!(matches!(to.import(&to, &opts), Err(Error::Invalid(_))));
+    let cancel = AddOptions {
+        cancel: Some(Arc::new(AtomicBool::new(true))),
+        ..Default::default()
+    };
+    let size = fs::metadata(temp.file()).unwrap().len();
+    assert!(matches!(to.import(&from, &cancel), Err(Error::Cancelled)));
+    assert_eq!(to.list().unwrap().len(), 6);
+    assert_eq!(fs::metadata(temp.file()).unwrap().len(), size);
+}
+
+#[derive(Debug, PartialEq)]
+struct DocumentInfoNoId(docmill_library::DocumentInfo);
+impl From<&docmill_library::DocumentInfo> for DocumentInfoNoId {
+    fn from(info: &docmill_library::DocumentInfo) -> Self {
+        let mut info = info.clone();
+        info.id = 0;
+        Self(info)
+    }
+}
+
+#[test]
+fn a_conversion_without_its_original_says_so_and_raw_refuses() {
+    let temp = Temp::new();
+    let lib = Library::create(temp.file()).unwrap();
+    let opts = AddOptions::default();
+    let (md, index) = converted(RAW, "pins.csv");
+    let mut doc = Converted {
+        name: "pins.csv",
+        markdown: &md,
+        index: &index,
+        original: None,
+    };
+    let bare = lib.add_converted(doc, &opts).unwrap();
+    assert!(!bare.has_original);
+    assert_eq!(bare.size, 0);
+    assert_eq!(bare.sha256, index.source.sha256);
+    assert_eq!(bare.media_type, "text/csv");
+    assert_eq!(lib.markdown(bare.id).unwrap(), md);
+    assert_eq!(lib.index(bare.id).unwrap(), index);
+    assert!(matches!(lib.raw(bare.id), Err(Error::NoOriginal(1))));
+    let out = temp.0.join("out.csv");
+    assert!(matches!(
+        lib.materialize(bare.id, &out),
+        Err(Error::NoOriginal(1))
+    ));
+    assert!(!out.exists());
+    assert_eq!(
+        lib.search("33 mV", &SearchOptions::default()).unwrap()[0].doc_id,
+        bare.id
+    );
+    // The same conversion with its original is a normal, extractable document,
+    // equal to one converted here.
+    doc.original = Some(RAW);
+    let full = lib.add_converted(doc, &opts).unwrap();
+    let added = lib.add_bytes(RAW, "pins.csv", &opts).unwrap();
+    assert!(full.has_original);
+    assert_eq!(lib.raw(full.id).unwrap(), RAW);
+    assert_eq!(
+        DocumentInfoNoId::from(&full),
+        DocumentInfoNoId::from(&added)
+    );
+    assert_eq!(snapshot(&lib, full.id), snapshot(&lib, added.id));
+    // Caller data is checked before anything is written.
+    let size = fs::metadata(temp.file()).unwrap().len();
+    doc.original = Some(b"other bytes");
+    assert!(matches!(
+        lib.add_converted(doc, &opts),
+        Err(Error::Invalid(_))
+    ));
+    doc.original = None;
+    doc.markdown = "Pin\n";
+    assert!(matches!(
+        lib.add_converted(doc, &opts),
+        Err(Error::Invalid(_))
+    ));
+    doc.markdown = &md;
+    let mut broken = index.clone();
+    broken.tables[0].last_line = 99;
+    doc.index = &broken;
+    assert!(matches!(
+        lib.add_converted(doc, &opts),
+        Err(Error::Invalid(_))
+    ));
+    doc.index = &index;
+    doc.name = "pins";
+    assert!(matches!(
+        lib.add_converted(doc, &opts),
+        Err(Error::Invalid(_))
+    ));
+    assert_eq!(fs::metadata(temp.file()).unwrap().len(), size);
+    assert_eq!(lib.list().unwrap().len(), 3);
+}
+
+// A collection written by docmill 0.3.0: two embedded CSV and Markdown files.
+const V1: &[u8] = include_bytes!("fixtures/v1.dml");
+
+#[test]
+fn version_1_files_stay_readable_and_upgrade_only_when_needed() {
+    let temp = Temp::new();
+    fs::write(temp.file(), V1).unwrap();
+    let lib = Library::open(temp.file()).unwrap();
+    let docs = lib.list().unwrap();
+    assert_eq!(docs.len(), 2);
+    assert!(
+        docs.iter()
+            .all(|d| d.has_original && d.docmill_version == "0.3.0")
+    );
+    assert_eq!(
+        lib.raw(1).unwrap(),
+        b"Pin,Idle current\nSENSE_EN,35uA\nPORT_B,12mA\n"
+    );
+    assert_eq!(
+        lib.search("35 uA", &SearchOptions::default()).unwrap()[0].doc_id,
+        1
+    );
+    let opts = AddOptions::default();
+    lib.add_bytes(RAW, "pins.csv", &opts).unwrap();
+    let version = || fs::read(temp.file()).unwrap()[12];
+    assert_eq!(version(), 1);
+    let copy = Library::create(temp.0.join("copy.dml")).unwrap();
+    assert_eq!(copy.import(&lib, &opts).unwrap().len(), 3);
+    assert_eq!(snapshot(&lib, 2), snapshot(&copy, 2));
+    let (md, index) = converted(RAW, "pins.csv");
+    let bare = Converted {
+        name: "pins.csv",
+        markdown: &md,
+        index: &index,
+        original: None,
+    };
+    lib.add_converted(bare, &opts).unwrap();
+    assert_eq!(version(), 2);
+    assert_eq!(&fs::read(temp.file()).unwrap()[13..16], [0, 0, 0]);
+    let reopened = Library::open(temp.file()).unwrap();
+    assert_eq!(reopened.list().unwrap().len(), 4);
+    assert!(matches!(reopened.raw(4), Err(Error::NoOriginal(4))));
+    let mut future = V1.to_vec();
+    future[12] = 3;
+    fs::write(temp.file(), future).unwrap();
+    assert!(matches!(Library::open(temp.file()), Err(Error::Version(3))));
 }

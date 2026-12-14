@@ -1,4 +1,4 @@
-# Docmill library format v1
+# Docmill library format v2
 
 One collection is one ordinary seekable file. `.dml` is a suggested
 extension. An empty collection is exactly 16 bytes. The file contains a
@@ -14,12 +14,17 @@ without a BOM. Unknown JSON members may be ignored. Reject unsupported
 file versions. File, converter and [agent index](../INDEX.md) versions
 are separate.
 
+Version 2 adds documents stored without their original (`has_original`
+below). Everything else is unchanged, so a version 2 reader also reads and
+appends to version 1 files. New files start at version 2. A version 1 file
+stays version 1 until the first document without an original is added.
+
 ## Header, transaction and recovery
 
 | Absolute offset | Size | Field |
 |---:|---:|---|
 | 0 | 12 | ASCII `DOCMILL-LIB` followed by NUL |
-| 12 | 4 | File version, currently 1 |
+| 12 | 4 | File version, 1 or 2 |
 
 The first transaction starts at `S = 16`. Each transaction occupies
 `[S, E)`, where `E` includes the footer. All addresses in this section
@@ -38,13 +43,18 @@ far, including removed IDs. A new collection starts with `H = 0`.
 | `E - 4` | 4 | ASCII `CMIT` |
 
 An add advances `H` by one. Removal leaves `H` unchanged. Each transaction
-represents one successful API operation.
+adds or removes one document. An import of several documents is several
+transactions.
 
 1. Creation uses exclusive file creation, writes the header, syncs the
    file and, on Unix, syncs the parent directory. Keep this initial header
    intact. A file shorter than the header has no committed state.
 2. Prepare the conversion and index outside the lock. Take an exclusive
-   OS file lock and recover the latest committed state. Truncate and sync
+   OS file lock and recover the latest committed state. Before adding a
+   document without an original to a version 1 file, write the single
+   byte 2 at offset 12 and sync. One byte cannot tear, and version 2
+   describes every version 1 state, so a crash after this sync leaves a
+   valid file with the same documents. Truncate and sync
    any abandoned tail. Reserve a zero link, append the payload and directory,
    fill in the 16-byte link at `S`, then call `sync_all`.
 3. Check cancellation before publishing. Append the 16-byte footer at
@@ -79,7 +89,8 @@ especially ones that can name local files. There is no encryption.
 subsequent lookups, including scoring statistics. Older transactions
 and embedded bytes remain in the file. IDs are never recycled. Build a
 new collection from the desired originals to reclaim space or omit old
-bytes before distributing a file.
+bytes before distributing a file. Importing a collection into a new file
+copies only its live documents and so has the same effect.
 
 ## Directory
 
@@ -109,12 +120,24 @@ The maximum record JSON size is 65,536 bytes. The object contains
 
 `info` has `id` (u32), `name` (display name), `media_type` (MIME string),
 `size` (original byte count), `sha256` (64 lowercase hex characters),
-`reference` (null or an absolute UTF-8 path), `docmill_version` (converter
-package version), `pages`, `lines` and `chunks` (counts). Names can repeat.
-A null reference means the unmodified original occupies
-`[base - size, base)`. Otherwise the bytes are omitted. Resolve a
-reference only for an explicit extraction, and verify its size and hash.
-Both storage modes keep a complete, independent conversion.
+`reference` (null or an absolute UTF-8 path), `has_original` (boolean,
+version 2), `docmill_version` (package version that stored the conversion),
+`pages`, `lines` and `chunks` (counts). Names can repeat. An absent
+`has_original` means true. If it is true, a null reference means the
+unmodified original occupies `[base - size, base)`. Otherwise the bytes are
+omitted. Resolve a reference only for an explicit extraction, and verify
+its size and hash.
+
+If `has_original` is false, only the conversion is stored. Then `size` is
+zero, `reference` is null, `sha256` still names the original the
+conversion came from, and extraction fails instead of returning bytes.
+Such a record in a version 1 file is corrupt. All storage modes keep a
+complete, independent conversion.
+
+The record JSON and the document-local data do not depend on the document
+ID or on `base`. An import copies `[base - size, base)` when embedded,
+then `[base, record)` byte for byte, and writes the record with the new
+`id` and `base`.
 
 ## Document-local byte arrays
 
@@ -199,7 +222,7 @@ zero. Read `x`, add `x >> 1` to the previous ID, then use frequency one
 if `x & 1` is zero or read the next integer as the frequency otherwise.
 Deltas and frequencies are positive.
 
-The [tokenizer](src/token.rs) defines the v1 keys. It uses Unicode NFKC,
+The [tokenizer](src/token.rs) defines the keys. It uses Unicode NFKC,
 lowercase, Markdown underscore unescaping, minus normalization, µ/μ/u
 and Ω/ohm folding. It distinguishes MΩ and mΩ. Identifiers include
 internal underscores, hyphens, slash pins and dotted part suffixes.
