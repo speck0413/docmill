@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `Library::add_converted` stores a document already converted by docmill
+  (its Markdown and agent index), with or without the original, without
+  converting it again. `Library::conversion_options` returns the profile
+  that `add` converts with.
+- `Library::import` and `Library::import_document` copy documents from
+  another collection without converting them. The stored conversion is
+  copied byte for byte, embedded originals are verified and copied, and
+  references stay references. Each document is its own transaction.
+- `docmill lib FILE import OTHER` and `docmill lib FILE add MARKDOWN
+  --index INDEX.json [--original PATH]`.
+- `DocumentInfo::has_original`. It is false for a conversion stored
+  without its original. `raw` and `materialize` then fail with the new
+  `Error::NoOriginal` instead of returning other bytes, and plain
+  `docmill lib list` shows `[no original]`.
+
+### Changed
+
+- Library format version 2. It adds `has_original` and is otherwise
+  unchanged. New collections are version 2. Version 1 collections stay
+  readable and appendable, and stay version 1 until a document without
+  its original is added; that add first changes the version byte, which
+  is crash-safe. docmill 0.3.0 cannot open version 2 collections.
+- `docmill lib FILE add` documentation states that it appends; documents
+  already in the collection are never converted again.
+
 ## 0.3.0 - 2026-12-13
 
 ### Added

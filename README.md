@@ -64,7 +64,7 @@ supported schema version. The reader does not validate arbitrary JSON.
 Keep one `.dml` file per chat or topic. `docmill lib` embeds the original
 attachments and caches their agent Markdown, [navigation index](INDEX.md)
 and searchable chunks. It works offline with the default build. Search
-uses BM25 without model weights. See the [v1 format](library/FORMAT.md)
+uses BM25 without model weights. See the [v2 format](library/FORMAT.md)
 and the [runnable Rust example](library/examples/collection.rs).
 
 Try a small collection in a fresh directory.
@@ -80,13 +80,30 @@ docmill lib topic.dml raw 1 -o recovered.csv
 docmill lib topic.dml rm 1
 ```
 
-`add` creates a missing collection. Each attachment gets a new integer ID.
+`add` creates a missing collection and otherwise appends one document.
+Documents already in the collection are never converted again. Each
+attachment gets a new integer ID.
 Names may repeat. `--name NAME` changes the display name. `--max-bytes N`
 and `--max-pages N` set input limits. Both path and byte inputs convert the
 exact attachment bytes without following local image paths. Use
 `--by-reference` only for a durable local file. The collection then records
 its absolute path, size and SHA-256. Cached search and reading still work if
 it moves. Extraction requires the original path to match the saved digest.
+
+To store a conversion made earlier, pass its Markdown and the index that
+`docmill convert --index` wrote with the library profile. Add the original
+with `--original` to keep it, or leave it out to store the conversion alone.
+Such a document lists `"has_original": false` and `size` 0, shows
+`[no original]` in plain listings, and `raw` fails with a clear error.
+`import` copies every live document of another collection, without
+converting, and creates the target if needed.
+
+```sh
+docmill convert manual.pdf --index --image-export-mode placeholder \
+  --page-markers --compact-tables -o converted
+docmill lib topic.dml add converted/manual.md --index converted/manual.index.json
+docmill lib merged.dml import topic.dml
+```
 
 Use `docmill lib --help` for syntax. Plain results put the page before the
 document ID, line range, chunk ID and score. Search accepts `--doc ID`,
@@ -105,8 +122,8 @@ chunk includes its caption and the label rows extracted from the source.
   Extraction verifies SHA-256. No existing output path is overwritten.
 - `rm ID` removes the document from the live directory and search
   statistics. **Old commits and original bytes remain in the file.**
-  To exclude that history, build a fresh collection from the desired
-  attachments. Treat collections as private, trusted files. On Unix,
+  To exclude that history, import into a fresh collection, which copies
+  only the live documents. Treat collections as private, trusted files. On Unix,
   creation of collections and extracted originals requests mode `0600`.
   Keep a collection on a local filesystem with reliable locking and sync.
 
@@ -114,7 +131,8 @@ chunk includes its caption and the label rows extracted from the source.
 
 Every command supports `--json`. Read one JSON value from stdout on
 success. A failure exits nonzero and reports `{"error":"..."}` on stderr.
-`add` returns document metadata and `list` an array of the same objects.
+`add` returns document metadata, and `list` and `import` an array of the
+same objects.
 A search hit includes `doc_id`, `name`, `chunk_id`, `kind`, nullable
 `item_id`, `page`, `first_line`, `last_line`, `heading_path`, `snippet`
 and `score`. A read returns `doc_id`, `page`, `first_line`, `last_line`,
@@ -162,6 +180,14 @@ fn attach(bytes: &[u8]) -> docmill_library::Result<()> {
 
 Use `Library::create` for a new file, `add_path` for a local input or
 `add(Source::Path(path), display_name, &options)` to set its display name.
+Every add appends and never converts the documents already stored.
+`add_converted(Converted { name, markdown, index, original }, &options)`
+stores a conversion made with `Library::conversion_options()`, with or
+without its original. `import(&other, &options)` and
+`import_document(&other, id, &options)` copy documents from another
+collection without converting them. For a document stored without its
+original, `DocumentInfo::has_original` is false and `raw` and `materialize`
+return `Error::NoOriginal`.
 `AddOptions` accepts a page-progress callback, a shared atomic cancellation
 flag and input limits. Cancellation before publication returns
 `Error::Cancelled`. Each operation reads a committed snapshot. Readers
