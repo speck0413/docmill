@@ -798,7 +798,7 @@ pub(super) fn assemble(
                 && learned::assemble(d, &mut c, &mut crops, base, running, vectors.as_deref())
             {
                 finish_page(d, c.page, &c.rules, &c.strokes);
-                options.completed(d.pages.len(), count)?;
+                options.laid_out(d.pages.len(), count)?;
                 continue;
             }
             let mut placed = figures::extract(d, &mut c, &mut crops, panels.or(vectors));
@@ -854,7 +854,7 @@ pub(super) fn assemble(
             grids(&mut parts, &rules, &mut placed);
             columns(&mut page, parts, placed, &rules, base);
             finish_page(d, page, &art, &c.strokes);
-            options.completed(d.pages.len(), count)?;
+            options.laid_out(d.pages.len(), count)?;
         }
     }
     if !d.strict_docling {

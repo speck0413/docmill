@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.2 - 2026-12-14
+
+### Fixed
+
+- PDF progress now advances while pages are being read. Text extraction and
+  OCR fill the first half of the page count and layout fills the second, so
+  `done` rises steadily across the whole conversion instead of staying near
+  the start until layout. `done` never goes back and ends at `total`; the
+  callback signature is unchanged.
+
 ## 0.3.1 - 2026-12-13
 
 ### Added

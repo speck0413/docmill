@@ -114,6 +114,25 @@ impl Options {
         }
         Ok(())
     }
+    /// Pages counted as done once reading is over; layout reports the rest.
+    pub(crate) fn reading_share(total: usize) -> usize {
+        total / 2
+    }
+    /// Report a PDF still being read, `fraction` (0 to 1) of the way through.
+    pub(crate) fn reading(&self, fraction: f64, total: usize, last: &mut usize) -> Result<()> {
+        let done = (fraction.clamp(0., 1.) * Self::reading_share(total) as f64) as usize;
+        if done > *last {
+            *last = done;
+            self.completed(done, total)
+        } else {
+            self.check_cancelled()
+        }
+    }
+    /// Report PDF layout: `done` of `total` pages, after reading's share.
+    pub(crate) fn laid_out(&self, done: usize, total: usize) -> Result<()> {
+        let share = Self::reading_share(total);
+        self.completed(share + done * (total - share) / total.max(1), total)
+    }
     pub(crate) fn completed(&self, done: usize, total: usize) -> Result<()> {
         self.check_cancelled()?;
         if let Some(cb) = &self.progress {

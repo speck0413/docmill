@@ -687,8 +687,18 @@ pub fn read(out: &mut Document, data: &[u8], options: &Options) -> Result<()> {
     let mut canvases = vec![];
     let mut pending = vec![];
     let mut skipped = 0;
+    // Reading (text, then OCR) fills the first half of the page count and
+    // layout the second, so `done` rises steadily and never goes back.
+    let total = pages.len();
+    let mut reported = 0;
+    let later = options.ocr != OcrMode::Off && ocr::unavailable().is_none();
+    let share = if later { 0.3 } else { 1.0 };
     for (page_no, id) in pages {
-        options.check_cancelled()?;
+        options.reading(
+            canvases.len() as f64 / total as f64 * share,
+            total,
+            &mut reported,
+        )?;
         let p = doc.get_dictionary(id)?;
         let prop = |k: &[u8]| inherited(&doc, p, k);
         let r = prop(b"Resources")
@@ -811,7 +821,16 @@ pub fn read(out: &mut Document, data: &[u8], options: &Options) -> Result<()> {
             .warnings
             .push(format!("OCR skipped on {skipped} page(s): {why}"));
     }
+    options.reading(share, total, &mut reported)?;
     let pdf = RenderPdf::new(data.to_vec()).ok();
+    // Page OCR and picture OCR work, in pages, still ahead.
+    let steps = pending.len()
+        + if options.ocr == OcrMode::Auto {
+            canvases.len() - pending.len()
+        } else {
+            0
+        };
+    let mut stepped = 0;
     if let Some(pdf) = &pdf {
         for batch in pending.chunks(BATCH) {
             let mut jobs = vec![];
@@ -863,6 +882,12 @@ pub fn read(out: &mut Document, data: &[u8], options: &Options) -> Result<()> {
                     .into());
                 }
             }
+            stepped += batch.len();
+            options.reading(
+                share + (1. - share) * stepped as f64 / steps as f64,
+                total,
+                &mut reported,
+            )?;
         }
         if options.ocr == OcrMode::Auto {
             let others = (0..canvases.len())
@@ -871,9 +896,11 @@ pub fn read(out: &mut Document, data: &[u8], options: &Options) -> Result<()> {
             let mut next = others.into_iter().peekable();
             while next.peek().is_some() {
                 let mut jobs: Vec<(usize, Crop)> = vec![];
+                let mut taken = 0;
                 while jobs.len() < BATCH
                     && let Some(i) = next.next()
                 {
+                    taken += 1;
                     options.check_cancelled()?;
                     match picture_crops(&canvases[i], pdf) {
                         Ok(v) => jobs.extend(v.into_iter().map(|j| (i, j))),
@@ -900,6 +927,12 @@ pub fn read(out: &mut Document, data: &[u8], options: &Options) -> Result<()> {
                         }
                     }
                 }
+                stepped += taken;
+                options.reading(
+                    share + (1. - share) * stepped as f64 / steps as f64,
+                    total,
+                    &mut reported,
+                )?;
             }
         }
     } else if !pending.is_empty() {

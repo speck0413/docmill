@@ -512,7 +512,9 @@ fn figure_captions_and_labels_are_searchable_with_empty_pages_preserved() {
         out.lock().unwrap().push((n, total))
     }));
     let d = lib.add_bytes(&bytes, "circuit.pdf", &opts).unwrap();
-    assert_eq!(*calls.lock().unwrap(), [(1, 3), (2, 3), (3, 3)]);
+    let mut seen = calls.lock().unwrap().clone();
+    seen.dedup();
+    assert_eq!(seen, [(1, 3), (2, 3), (3, 3)]);
     assert_eq!(d.pages, 3);
     // A page without text is kept and says so instead of reading as empty.
     assert_eq!(

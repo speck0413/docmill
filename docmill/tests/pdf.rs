@@ -461,7 +461,11 @@ fn embedding_page_progress_limits_and_cancellation() {
     assert!(calls.lock().unwrap().is_empty());
     opts.max_pages = Some(3);
     let doc = convert_bytes(&data, "some.pdf", &opts).unwrap();
-    assert_eq!(&*calls.lock().unwrap(), &[(1, 3), (2, 3), (3, 3)]);
+    // Reading and layout share the count; a value may repeat as one hands
+    // over to the other.
+    let mut seen = calls.lock().unwrap().clone();
+    seen.dedup();
+    assert_eq!(seen, [(1, 3), (2, 3), (3, 3)]);
     assert!(doc.to_markdown().contains("<!-- page: 3 -->"));
     calls.lock().unwrap().clear();
     let flag = Arc::new(AtomicBool::new(false));
@@ -476,6 +480,32 @@ fn embedding_page_progress_limits_and_cancellation() {
         Err(Error::Cancelled)
     ));
     assert_eq!(&*calls.lock().unwrap(), &[(1, 3)]);
+}
+
+#[test]
+fn progress_rises_through_reading_and_layout() {
+    use docmill::{Options, convert_bytes};
+    use std::sync::{Arc, Mutex};
+    let page = "BT /F 10 Tf 20 200 Td (Some text) Tj ET";
+    let data = pdf(&[page; 12]);
+    let calls = Arc::new(Mutex::new(vec![]));
+    let sink = calls.clone();
+    let opts = Options {
+        progress: Some(Arc::new(move |done, total| {
+            sink.lock().unwrap().push((done, total))
+        })),
+        ..Default::default()
+    };
+    convert_bytes(&data, "some.pdf", &opts).unwrap();
+    let calls = calls.lock().unwrap();
+    assert!(calls.iter().all(|&(_, total)| total == 12), "{calls:?}");
+    assert!(calls.windows(2).all(|w| w[0].0 <= w[1].0), "{calls:?}");
+    assert_eq!(calls.last(), Some(&(12, 12)));
+    // Reading reports before layout does: the reading share of twelve
+    // pages is 6, and layout adds only above it.
+    let reading = calls.iter().filter(|c| c.0 > 0 && c.0 <= 6).count();
+    assert!(reading >= 2, "{calls:?}");
+    assert!(calls.iter().filter(|c| c.0 > 0 && c.0 < 12).count() >= 8);
 }
 
 #[test]
