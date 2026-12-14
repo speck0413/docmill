@@ -813,45 +813,91 @@ pub fn read(out: &mut Document, data: &[u8], options: &Options) -> Result<()> {
     }
     let pdf = RenderPdf::new(data.to_vec()).ok();
     if let Some(pdf) = &pdf {
-        for &(i, unusable, undecodable) in &pending {
-            options.check_cancelled()?;
-            let c = &mut canvases[i];
-            if let Err(e) = recognize_page(c, pdf, engine.output, !unusable) {
-                let n = c.page.number.expect("PDF page");
-                engine
-                    .output
-                    .warnings
-                    .push(format!("page {n}: OCR failed: {e}"));
-            }
-            // OCR could not stand in for the glyphs, or read only a part
-            // of them: do not lose the page silently.
-            let read = c
-                .page
-                .cells
-                .iter()
-                .chain(&c.words)
-                .flat_map(|v| v.text.chars())
-                .filter(|v| !v.is_whitespace())
-                .count();
-            if undecodable && (!c.page.ocr || read * 2 < c.glyphs) {
-                return Err(Error::UndecodablePage {
-                    page: c.page.number.expect("PDF page"),
-                    unmapped: c.unmapped,
-                    total: c.glyphs,
+        for batch in pending.chunks(BATCH) {
+            let mut jobs = vec![];
+            let mut failed = vec![];
+            for &(i, ..) in batch {
+                options.check_cancelled()?;
+                let c = &canvases[i];
+                let scale = ocr_scale(c);
+                match raster(pdf, c.page.number.expect("PDF page"), scale) {
+                    Ok(img) => jobs.push(Crop {
+                        rect: None,
+                        scale,
+                        img: image::DynamicImage::from(img).to_luma8(),
+                    }),
+                    Err(e) => failed.push((i, e)),
                 }
-                .into());
+            }
+            let mut found = recognize_all(&jobs).into_iter();
+            for &(i, unusable, undecodable) in batch {
+                let c = &mut canvases[i];
+                let n = c.page.number.expect("PDF page");
+                let result = match failed.iter().position(|f| f.0 == i) {
+                    Some(k) => Err(failed.swap_remove(k).1),
+                    None => found.next().expect("one result per page"),
+                };
+                match result {
+                    Ok(cells) => recognize_page(c, cells, engine.output, !unusable),
+                    Err(e) => engine
+                        .output
+                        .warnings
+                        .push(format!("page {n}: OCR failed: {e}")),
+                }
+                // OCR could not stand in for the glyphs, or read only a part
+                // of them: do not lose the page silently.
+                let read = c
+                    .page
+                    .cells
+                    .iter()
+                    .chain(&c.words)
+                    .flat_map(|v| v.text.chars())
+                    .filter(|v| !v.is_whitespace())
+                    .count();
+                if undecodable && (!c.page.ocr || read * 2 < c.glyphs) {
+                    return Err(Error::UndecodablePage {
+                        page: n,
+                        unmapped: c.unmapped,
+                        total: c.glyphs,
+                    }
+                    .into());
+                }
             }
         }
         if options.ocr == OcrMode::Auto {
-            for (i, c) in canvases.iter_mut().enumerate() {
-                if !pending.iter().any(|p| p.0 == i) {
+            let others = (0..canvases.len())
+                .filter(|i| !pending.iter().any(|p| p.0 == *i))
+                .collect::<Vec<_>>();
+            let mut next = others.into_iter().peekable();
+            while next.peek().is_some() {
+                let mut jobs: Vec<(usize, Crop)> = vec![];
+                while jobs.len() < BATCH
+                    && let Some(i) = next.next()
+                {
                     options.check_cancelled()?;
-                    if let Err(e) = recognize_pictures(c, pdf) {
-                        let n = c.page.number.expect("PDF page");
-                        engine
-                            .output
-                            .warnings
-                            .push(format!("page {n}: picture OCR failed: {e}"));
+                    match picture_crops(&canvases[i], pdf) {
+                        Ok(v) => jobs.extend(v.into_iter().map(|j| (i, j))),
+                        Err(e) => {
+                            let n = canvases[i].page.number.expect("PDF page");
+                            engine
+                                .output
+                                .warnings
+                                .push(format!("page {n}: picture OCR failed: {e}"))
+                        }
+                    }
+                }
+                let (pages, crops): (Vec<_>, Vec<_>) = jobs.into_iter().unzip();
+                for ((i, crop), found) in pages.into_iter().zip(&crops).zip(recognize_all(&crops)) {
+                    let c = &mut canvases[i];
+                    match found {
+                        Ok(cells) => recognize_picture(c, crop.rect.expect("picture"), cells),
+                        Err(e) => {
+                            let n = c.page.number.expect("PDF page");
+                            engine
+                                .output
+                                .warnings
+                                .push(format!("page {n}: picture OCR failed: {e}"))
+                        }
                     }
                 }
             }
@@ -970,11 +1016,8 @@ const SPARSE: f32 = 4e-4;
 /// Replace a page's text layer with recognized text. On a page without a
 /// usable text layer the scanned image itself is the page, not a picture
 /// on it. `forced` pages had a usable text layer.
-fn recognize_page(c: &mut Canvas, pdf: &RenderPdf, d: &mut Document, forced: bool) -> Result<()> {
+fn recognize_page(c: &mut Canvas, cells: Vec<Cell>, d: &mut Document, forced: bool) {
     let n = c.page.number.expect("PDF page");
-    let scale = ocr_scale(c);
-    let img = raster(pdf, n, scale)?;
-    let cells = ocr_cells(&image::DynamicImage::from(img).to_luma8(), scale, [0., 0.])?;
     c.page.no_text = cells.iter().all(|v| v.text.trim().is_empty());
     c.page.ocr = !c.page.no_text;
     d.warnings.push(if c.page.no_text {
@@ -1000,19 +1043,18 @@ fn recognize_page(c: &mut Canvas, pdf: &RenderPdf, d: &mut Document, forced: boo
             c.page.cells.clear();
             c.words = cells;
             c.recognized.push(r);
-            return Ok(());
+            return;
         }
         c.pics.retain(|(r, _)| !whole(r));
     }
     if !c.page.no_text || forced {
         c.page.cells = cells;
     }
-    Ok(())
 }
 
-/// Recognize text in raster pictures large enough to hold it, where the
-/// text layer has none. The words stay with the picture.
-fn recognize_pictures(c: &mut Canvas, pdf: &RenderPdf) -> Result<()> {
+/// Raster pictures large enough to hold text, cut from the page rendered
+/// for OCR. Nothing renders when there are none or OCR cannot run.
+fn picture_crops(c: &Canvas, pdf: &RenderPdf) -> Result<Vec<Crop>> {
     let area = c.page.width * c.page.height;
     let rects = c
         .pics
@@ -1024,41 +1066,72 @@ fn recognize_pictures(c: &mut Canvas, pdf: &RenderPdf) -> Result<()> {
         })
         .collect::<Vec<_>>();
     if rects.is_empty() || ocr::unavailable().is_some() {
-        return Ok(());
+        return Ok(vec![]);
     }
     let scale = ocr_scale(c);
     let page = raster(pdf, c.page.number.expect("PDF page"), scale)?;
     let page = image::DynamicImage::from(page).to_luma8();
+    let mut out = vec![];
     for r in rects {
         let [l, t, rr, b] = r.map(|v| (v.max(0.) * scale) as u32);
         let (w, h) = (
             rr.min(page.width()).saturating_sub(l),
             b.min(page.height()).saturating_sub(t),
         );
-        if w < 32 || h < 32 {
-            continue;
-        }
-        let crop = image::imageops::crop_imm(&page, l, t, w, h).to_image();
-        let found = ocr_cells(&crop, scale, [r[0].max(0.), r[1].max(0.)])?;
-        let fresh = found
-            .into_iter()
-            .filter(|w| {
-                !c.page.cells.iter().any(|n| {
-                    !n.text.trim().is_empty()
-                        && n.bbox[0] < w.bbox[2]
-                        && n.bbox[2] > w.bbox[0]
-                        && n.bbox[1] < w.bbox[3]
-                        && n.bbox[3] > w.bbox[1]
-                })
-            })
-            .collect::<Vec<_>>();
-        if !fresh.is_empty() {
-            c.words.extend(fresh);
-            c.recognized.push(r);
+        if w >= 32 && h >= 32 {
+            out.push(Crop {
+                rect: Some(r),
+                scale,
+                img: image::imageops::crop_imm(&page, l, t, w, h).to_image(),
+            });
         }
     }
-    Ok(())
+    Ok(out)
 }
+
+/// Keep a picture's recognized words where the text layer has none there.
+fn recognize_picture(c: &mut Canvas, r: [f32; 4], found: Vec<Cell>) {
+    let fresh = found
+        .into_iter()
+        .filter(|w| {
+            !c.page.cells.iter().any(|n| {
+                !n.text.trim().is_empty()
+                    && n.bbox[0] < w.bbox[2]
+                    && n.bbox[2] > w.bbox[0]
+                    && n.bbox[1] < w.bbox[3]
+                    && n.bbox[3] > w.bbox[1]
+            })
+        })
+        .collect::<Vec<_>>();
+    if !fresh.is_empty() {
+        c.words.extend(fresh);
+        c.recognized.push(r);
+    }
+}
+
+/// An image waiting for OCR: a whole page, or a picture on it.
+struct Crop {
+    rect: Option<[f32; 4]>,
+    scale: f32,
+    img: image::GrayImage,
+}
+
+/// Recognize several images at once; one image alone leaves most cores
+/// idle.
+fn recognize_all(jobs: &[Crop]) -> Vec<Result<Vec<Cell>>> {
+    use rayon::prelude::*;
+    jobs.par_iter()
+        .map(|j| {
+            let [l, t, ..] = j.rect.unwrap_or_default();
+            ocr_cells(&j.img, j.scale, [l.max(0.), t.max(0.)])
+        })
+        .collect()
+}
+
+/// Pages or pictures rendered for OCR at a time: enough to keep the cores
+/// busy, few enough to bound memory.
+const BATCH: usize = 8;
+
 /// Render a one-based page at the requested pixels per PDF point, on white.
 pub fn render_page(bytes: &[u8], number: usize, scale: f32) -> Result<image::RgbImage> {
     raster(

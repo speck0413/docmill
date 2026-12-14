@@ -378,8 +378,10 @@ uses `$DOCMILL_MODELS/ppocr/PP-OCRv6_det_small.onnx` and
 OCR with one warning, `OCR skipped on N page(s): ...`. Pages render at
 216 dpi for OCR, as in Docling. On an 8-page scanned test set made from
 datasheet pages, recall of the original text layer's characters was
-0.90 (Docling 2.157 with RapidOCR: 0.90) at about 2 seconds per page on
-12 CPU threads (Docling: about 7).
+0.90 (Docling 2.157 with RapidOCR: 0.90) at about 1 to 1.5 seconds per
+page on a 32-thread CPU (Docling: about 7). Several pages or pictures are
+recognized at once. Picture OCR costs a fraction of a second per raster
+picture on documents that do have a text layer; `--ocr off` skips it.
 
 Models: PP-OCRv6_det_small.onnx and PP-OCRv6_rec_small.onnx from
 https://www.modelscope.cn/models/RapidAI/RapidOCR (v3.10.0,
