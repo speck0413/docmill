@@ -119,6 +119,9 @@ struct Canvas {
     regions: Vec<[f32; 4]>,
     /// Raster pictures whose text came from OCR; it stays with them.
     recognized: Vec<[f32; 4]>,
+    /// Words OCR found in those pictures. They join the page's cells only
+    /// after the figures are found, so they never move a figure's bounds.
+    words: Vec<Cell>,
     diagonals: Vec<[f32; 4]>,
     marks: Vec<[f32; 4]>,
     /// Images that read as a matrix code, such as a QR code.
@@ -813,13 +816,20 @@ pub fn read(out: &mut Document, data: &[u8], options: &Options) -> Result<()> {
         for &(i, unusable, undecodable) in &pending {
             options.check_cancelled()?;
             let c = &mut canvases[i];
-            recognize_page(c, pdf, engine.output, !unusable)?;
+            if let Err(e) = recognize_page(c, pdf, engine.output, !unusable) {
+                let n = c.page.number.expect("PDF page");
+                engine
+                    .output
+                    .warnings
+                    .push(format!("page {n}: OCR failed: {e}"));
+            }
             // OCR could not stand in for the glyphs, or read only a part
             // of them: do not lose the page silently.
             let read = c
                 .page
                 .cells
                 .iter()
+                .chain(&c.words)
                 .flat_map(|v| v.text.chars())
                 .filter(|v| !v.is_whitespace())
                 .count();
@@ -836,7 +846,13 @@ pub fn read(out: &mut Document, data: &[u8], options: &Options) -> Result<()> {
             for (i, c) in canvases.iter_mut().enumerate() {
                 if !pending.iter().any(|p| p.0 == i) {
                     options.check_cancelled()?;
-                    recognize_pictures(c, pdf)?;
+                    if let Err(e) = recognize_pictures(c, pdf) {
+                        let n = c.page.number.expect("PDF page");
+                        engine
+                            .output
+                            .warnings
+                            .push(format!("page {n}: picture OCR failed: {e}"));
+                    }
                 }
             }
         }
@@ -920,8 +936,12 @@ fn garbled(cells: &[Cell]) -> bool {
     all >= 20 && bad * 2 >= all
 }
 
-/// Pixels per point for OCR, as Docling renders for its OCR: 216 dpi.
-const OCR_SCALE: f32 = 3.;
+/// Pixels per point for OCR, as Docling renders for its OCR: 216 dpi,
+/// reduced where a large page would exceed the renderer's limits.
+fn ocr_scale(c: &Canvas) -> f32 {
+    let (w, h) = (c.page.width, c.page.height);
+    3f32.min((30e6 / (w * h)).sqrt()).min(15_000. / w.max(h))
+}
 
 fn ocr_cells(img: &image::GrayImage, scale: f32, offset: [f32; 2]) -> Result<Vec<Cell>> {
     Ok(ocr::words(img)?
@@ -942,17 +962,19 @@ fn ocr_cells(img: &image::GrayImage, scale: f32, offset: [f32; 2]) -> Result<Vec
         .collect())
 }
 
+/// Characters per square point below which a scanned page reads as a
+/// drawing: about 190 characters on a Letter page. Scanned text pages run
+/// at twice that or more, drawing sheets at a third of it.
+const SPARSE: f32 = 4e-4;
+
 /// Replace a page's text layer with recognized text. On a page without a
 /// usable text layer the scanned image itself is the page, not a picture
 /// on it. `forced` pages had a usable text layer.
 fn recognize_page(c: &mut Canvas, pdf: &RenderPdf, d: &mut Document, forced: bool) -> Result<()> {
     let n = c.page.number.expect("PDF page");
-    let img = raster(pdf, n, OCR_SCALE)?;
-    let cells = ocr_cells(
-        &image::DynamicImage::from(img).to_luma8(),
-        OCR_SCALE,
-        [0., 0.],
-    )?;
+    let scale = ocr_scale(c);
+    let img = raster(pdf, n, scale)?;
+    let cells = ocr_cells(&image::DynamicImage::from(img).to_luma8(), scale, [0., 0.])?;
     c.page.no_text = cells.iter().all(|v| v.text.trim().is_empty());
     c.page.ocr = !c.page.no_text;
     d.warnings.push(if c.page.no_text {
@@ -962,10 +984,25 @@ fn recognize_page(c: &mut Canvas, pdf: &RenderPdf, d: &mut Document, forced: boo
     } else {
         format!("page {n}: no usable text layer, text recognized by OCR")
     });
+    let area = c.page.width * c.page.height;
+    let whole = |r: &[f32; 4]| (r[2] - r[0]) * (r[3] - r[1]) >= area * 0.6;
     if !c.page.no_text && !forced {
-        let area = c.page.width * c.page.height;
-        c.pics
-            .retain(|(r, _)| (r[2] - r[0]) * (r[3] - r[1]) < area * 0.6);
+        // A scanned drawing holds a few labels, not paragraphs: it stays a
+        // picture and its words go with it, as on any other raster picture.
+        let chars = cells
+            .iter()
+            .map(|v| v.text.trim().chars().count())
+            .sum::<usize>();
+        let sheet = c.pics.iter().map(|p| p.0).find(whole);
+        if let Some(r) = sheet
+            && (chars as f32) < area * SPARSE
+        {
+            c.page.cells.clear();
+            c.words = cells;
+            c.recognized.push(r);
+            return Ok(());
+        }
+        c.pics.retain(|(r, _)| !whole(r));
     }
     if !c.page.no_text || forced {
         c.page.cells = cells;
@@ -989,10 +1026,11 @@ fn recognize_pictures(c: &mut Canvas, pdf: &RenderPdf) -> Result<()> {
     if rects.is_empty() || ocr::unavailable().is_some() {
         return Ok(());
     }
-    let page = raster(pdf, c.page.number.expect("PDF page"), OCR_SCALE)?;
+    let scale = ocr_scale(c);
+    let page = raster(pdf, c.page.number.expect("PDF page"), scale)?;
     let page = image::DynamicImage::from(page).to_luma8();
     for r in rects {
-        let [l, t, rr, b] = r.map(|v| (v.max(0.) * OCR_SCALE) as u32);
+        let [l, t, rr, b] = r.map(|v| (v.max(0.) * scale) as u32);
         let (w, h) = (
             rr.min(page.width()).saturating_sub(l),
             b.min(page.height()).saturating_sub(t),
@@ -1001,7 +1039,7 @@ fn recognize_pictures(c: &mut Canvas, pdf: &RenderPdf) -> Result<()> {
             continue;
         }
         let crop = image::imageops::crop_imm(&page, l, t, w, h).to_image();
-        let found = ocr_cells(&crop, OCR_SCALE, [r[0].max(0.), r[1].max(0.)])?;
+        let found = ocr_cells(&crop, scale, [r[0].max(0.), r[1].max(0.)])?;
         let fresh = found
             .into_iter()
             .filter(|w| {
@@ -1015,7 +1053,7 @@ fn recognize_pictures(c: &mut Canvas, pdf: &RenderPdf) -> Result<()> {
             })
             .collect::<Vec<_>>();
         if !fresh.is_empty() {
-            c.page.cells.extend(fresh);
+            c.words.extend(fresh);
             c.recognized.push(r);
         }
     }

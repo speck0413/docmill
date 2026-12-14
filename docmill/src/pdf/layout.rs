@@ -783,6 +783,11 @@ pub(super) fn assemble(
                 .then(|| figures::vectors::find(&c))
                 .flatten();
             #[cfg(feature = "full")]
+            if pdf.is_some() && panels.is_none() {
+                let words = std::mem::take(&mut c.words);
+                c.page.cells.extend(words);
+            }
+            #[cfg(feature = "full")]
             if pdf.is_some()
                 && panels.is_none()
                 && learned::assemble(d, &mut c, &mut crops, base, running, vectors.as_deref())
@@ -794,6 +799,7 @@ pub(super) fn assemble(
             let mut placed = figures::extract(d, &mut c, &mut crops, panels.or(vectors));
             crops.remaining(d, &mut c);
             let mut page = c.page;
+            page.cells.extend(c.words);
             placed.extend(c.pics.into_iter().map(|(r, b)| (r[1], b, r)));
             for cell in &page.cells {
                 if running(cell, page.height) {

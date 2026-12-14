@@ -7,7 +7,9 @@
 - OCR for scanned and image-only PDF pages, and for pages whose text is
   mostly undecodable glyphs, with PP-OCRv6 on the pure-Rust rten engine.
   Raster pictures covering at least 5% of a page are read too; their
-  words become the picture's text children. A good text layer is never
+  words become the picture's text children, as do those of a scanned
+  page holding only a few words, such as a drawing sheet, which stays a
+  picture. A good text layer is never
   replaced. `--ocr auto|off|force` (`Options::ocr`, default auto) selects
   when. The full build embeds the models; the default build uses them
   from `$DOCMILL_MODELS/ppocr/` when present and otherwise skips OCR with

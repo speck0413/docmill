@@ -121,6 +121,28 @@ fn scanned_page_is_read_by_ocr() {
     );
 }
 
+/// A scanned drawing sheet with a few labels stays a picture; its words go
+/// with it instead of replacing it.
+#[test]
+fn scanned_drawing_stays_a_picture() {
+    let page = text_pdf(
+        &[
+            "4 w 60 60 1080 780 re S 2 w 200 300 m 500 300 l 500 600 l S 700 200 200 300 re S 700 60 440 160 re S BT /F 20 Tf 720 180 Td (Drawing title: Pump housing) Tj 0 -30 Td (Scale 1:2  Sheet 1 of 1) Tj 0 -30 Td (Material aluminium 6061) Tj ET",
+        ],
+        1200,
+        900,
+    );
+    let img = image::DynamicImage::from(render_page(&page, 1, 2.).unwrap()).to_luma8();
+    let d = parse("pdf", &image_pdf(&img, 1200., 900.)).unwrap();
+    if d.warnings.iter().any(|w| w.starts_with("OCR skipped")) {
+        return;
+    }
+    let graph = d.model(ImageMode::Placeholder).0;
+    assert_eq!(graph["pictures"].as_array().unwrap().len(), 1, "{graph}");
+    let md = d.to_markdown();
+    assert!(md.contains("Pump housing"), "{md}");
+}
+
 #[test]
 fn good_text_layer_is_kept() {
     let page = text_pdf(
