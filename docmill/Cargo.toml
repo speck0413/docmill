@@ -24,6 +24,8 @@ fax = "0.2"
 hayro = "0.10"
 hayro-cmap = "0.1.2"
 skrifa = "0.50"
+rten = { version = "0.24", default-features = false, features = ["onnx_format"] }
+rten-tensor = "0.24"
 ab_glyph_rasterizer = "0.1"
 unicode-normalization = "0.1"
 candle-core = { version="0.9.2", optional=true }

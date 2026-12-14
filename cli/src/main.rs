@@ -19,6 +19,9 @@ Conversion options
   --strict-docling            Omit additional PDF figure labels
   --pdf-spacing native|docling
                               Join raised digits (default) or separate them
+  --ocr auto|off|force        Recognize text in PDF pages without a usable text
+                              layer and in large pictures (default auto), never,
+                              or on every page instead of its text layer
   --from docling-json         Replay a saved DoclingDocument";
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -67,6 +70,12 @@ fn main() -> Result<()> {
                         settings.docling_spacing = match arg.to_str() {
                             Some("docling") => true,
                             Some("native") => false,
+                            _ => bail!(HELP),
+                        }
+                    }
+                    Some("--ocr") => {
+                        settings.ocr = match arg.to_str().map(str::parse) {
+                            Some(Ok(m)) => m,
                             _ => bail!(HELP),
                         }
                     }

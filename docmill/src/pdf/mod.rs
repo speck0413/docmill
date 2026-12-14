@@ -117,6 +117,8 @@ struct Canvas {
     rules: Vec<[f32; 4]>,
     pics: Vec<([f32; 4], Block)>,
     regions: Vec<[f32; 4]>,
+    /// Raster pictures whose text came from OCR; it stays with them.
+    recognized: Vec<[f32; 4]>,
     diagonals: Vec<[f32; 4]>,
     marks: Vec<[f32; 4]>,
     /// Images that read as a matrix code, such as a QR code.
@@ -680,6 +682,8 @@ pub fn read(out: &mut Document, data: &[u8], options: &Options) -> Result<()> {
         output: out,
     };
     let mut canvases = vec![];
+    let mut pending = vec![];
+    let mut skipped = 0;
     for (page_no, id) in pages {
         options.check_cancelled()?;
         let p = doc.get_dictionary(id)?;
@@ -760,27 +764,87 @@ pub fn read(out: &mut Document, data: &[u8], options: &Options) -> Result<()> {
                 }
             }
         }
-        if c.unmapped > 0 {
-            if c.unmapped * 2 >= c.glyphs {
+        let undecodable = c.unmapped > 0 && c.unmapped * 2 >= c.glyphs;
+        c.page.no_text = c.page.cells.iter().all(|v| v.text.trim().is_empty());
+        let unusable = c.page.no_text || undecodable || garbled(&c.page.cells);
+        let ocr = match options.ocr {
+            OcrMode::Force => true,
+            OcrMode::Auto => unusable,
+            OcrMode::Off => false,
+        } && ocr::unavailable().is_none();
+        if undecodable && !ocr {
+            return Err(Error::UndecodablePage {
+                page: page_no as usize,
+                unmapped: c.unmapped,
+                total: c.glyphs,
+            }
+            .into());
+        }
+        if ocr {
+            pending.push((canvases.len(), unusable, undecodable));
+        } else {
+            if c.unmapped > 0 {
+                engine.output.warnings.push(format!(
+                    "page {page_no}: {} of {} glyphs could not be decoded, check the original page",
+                    c.unmapped, c.glyphs,
+                ));
+            }
+            if c.page.no_text {
+                engine.output.warnings.push(format!(
+                    "page {page_no}: no extractable text (no text layer; possibly scanned, outlined or blank)"
+                ))
+            }
+            if options.ocr == OcrMode::Force || unusable && options.ocr == OcrMode::Auto {
+                skipped += 1;
+            }
+        }
+        canvases.push(c)
+    }
+    if skipped > 0
+        && let Some(why) = ocr::unavailable()
+    {
+        engine
+            .output
+            .warnings
+            .push(format!("OCR skipped on {skipped} page(s): {why}"));
+    }
+    let pdf = RenderPdf::new(data.to_vec()).ok();
+    if let Some(pdf) = &pdf {
+        for &(i, unusable, undecodable) in &pending {
+            options.check_cancelled()?;
+            let c = &mut canvases[i];
+            recognize_page(c, pdf, engine.output, !unusable)?;
+            // OCR could not stand in for the glyphs, or read only a part
+            // of them: do not lose the page silently.
+            let read = c
+                .page
+                .cells
+                .iter()
+                .flat_map(|v| v.text.chars())
+                .filter(|v| !v.is_whitespace())
+                .count();
+            if undecodable && (!c.page.ocr || read * 2 < c.glyphs) {
                 return Err(Error::UndecodablePage {
-                    page: page_no as usize,
+                    page: c.page.number.expect("PDF page"),
                     unmapped: c.unmapped,
                     total: c.glyphs,
                 }
                 .into());
             }
-            engine.output.warnings.push(format!(
-                "page {page_no}: {} of {} glyphs could not be decoded, check the original page",
-                c.unmapped, c.glyphs,
-            ));
         }
-        c.page.no_text = c.page.cells.iter().all(|v| v.text.trim().is_empty());
-        if c.page.no_text {
-            engine.output.warnings.push(format!(
-                "page {page_no}: no extractable text (no text layer; possibly scanned, outlined or blank)"
-            ))
+        if options.ocr == OcrMode::Auto {
+            for (i, c) in canvases.iter_mut().enumerate() {
+                if !pending.iter().any(|p| p.0 == i) {
+                    options.check_cancelled()?;
+                    recognize_pictures(c, pdf)?;
+                }
+            }
         }
-        canvases.push(c)
+    } else if !pending.is_empty() {
+        engine
+            .output
+            .warnings
+            .push("OCR skipped: cannot open page renderer".into());
     }
     // Keep native glyph strings intact for callers. Only layout sees these boundaries.
     let mut restore = vec![];
@@ -823,7 +887,6 @@ pub fn read(out: &mut Document, data: &[u8], options: &Options) -> Result<()> {
             }
         }
     }
-    let pdf = RenderPdf::new(data.to_vec()).ok();
     #[cfg(feature = "full")]
     if pdf.is_none() {
         out.warnings
@@ -840,6 +903,124 @@ pub fn read(out: &mut Document, data: &[u8], options: &Options) -> Result<()> {
 }
 
 use hayro::hayro_syntax::Pdf as RenderPdf;
+
+/// Most of the page's text is private-use or replacement glyphs: a font
+/// without a usable mapping, not readable text.
+fn garbled(cells: &[Cell]) -> bool {
+    let (mut bad, mut all) = (0, 0);
+    for c in cells.iter().flat_map(|c| c.text.chars()) {
+        if c.is_whitespace() {
+            continue;
+        }
+        all += 1;
+        if matches!(c, '\u{e000}'..='\u{f8ff}' | '\u{fffd}') {
+            bad += 1
+        }
+    }
+    all >= 20 && bad * 2 >= all
+}
+
+/// Pixels per point for OCR, as Docling renders for its OCR: 216 dpi.
+const OCR_SCALE: f32 = 3.;
+
+fn ocr_cells(img: &image::GrayImage, scale: f32, offset: [f32; 2]) -> Result<Vec<Cell>> {
+    Ok(ocr::words(img)?
+        .into_iter()
+        .map(|w| {
+            let [l, t, r, b] = w.rect.map(|v| v / scale);
+            let top = t + offset[1];
+            let size = (w.line / scale).max(b - t);
+            Cell {
+                // Separate boxes are separate words, however close.
+                text: w.text + " ",
+                font: "OCR".into(),
+                hyperlink: None,
+                size,
+                bbox: [l + offset[0], top, r + offset[0], top + size],
+            }
+        })
+        .collect())
+}
+
+/// Replace a page's text layer with recognized text. On a page without a
+/// usable text layer the scanned image itself is the page, not a picture
+/// on it. `forced` pages had a usable text layer.
+fn recognize_page(c: &mut Canvas, pdf: &RenderPdf, d: &mut Document, forced: bool) -> Result<()> {
+    let n = c.page.number.expect("PDF page");
+    let img = raster(pdf, n, OCR_SCALE)?;
+    let cells = ocr_cells(
+        &image::DynamicImage::from(img).to_luma8(),
+        OCR_SCALE,
+        [0., 0.],
+    )?;
+    c.page.no_text = cells.iter().all(|v| v.text.trim().is_empty());
+    c.page.ocr = !c.page.no_text;
+    d.warnings.push(if c.page.no_text {
+        format!("page {n}: no extractable text (no text layer; OCR found no text either)")
+    } else if forced {
+        format!("page {n}: text layer replaced by OCR")
+    } else {
+        format!("page {n}: no usable text layer, text recognized by OCR")
+    });
+    if !c.page.no_text && !forced {
+        let area = c.page.width * c.page.height;
+        c.pics
+            .retain(|(r, _)| (r[2] - r[0]) * (r[3] - r[1]) < area * 0.6);
+    }
+    if !c.page.no_text || forced {
+        c.page.cells = cells;
+    }
+    Ok(())
+}
+
+/// Recognize text in raster pictures large enough to hold it, where the
+/// text layer has none. The words stay with the picture.
+fn recognize_pictures(c: &mut Canvas, pdf: &RenderPdf) -> Result<()> {
+    let area = c.page.width * c.page.height;
+    let rects = c
+        .pics
+        .iter()
+        .map(|p| p.0)
+        .filter(|r| {
+            let a = (r[2] - r[0]) * (r[3] - r[1]);
+            a > area * 0.05 && a < area * 0.95
+        })
+        .collect::<Vec<_>>();
+    if rects.is_empty() || ocr::unavailable().is_some() {
+        return Ok(());
+    }
+    let page = raster(pdf, c.page.number.expect("PDF page"), OCR_SCALE)?;
+    let page = image::DynamicImage::from(page).to_luma8();
+    for r in rects {
+        let [l, t, rr, b] = r.map(|v| (v.max(0.) * OCR_SCALE) as u32);
+        let (w, h) = (
+            rr.min(page.width()).saturating_sub(l),
+            b.min(page.height()).saturating_sub(t),
+        );
+        if w < 32 || h < 32 {
+            continue;
+        }
+        let crop = image::imageops::crop_imm(&page, l, t, w, h).to_image();
+        let found = ocr_cells(&crop, OCR_SCALE, [r[0].max(0.), r[1].max(0.)])?;
+        let fresh = found
+            .into_iter()
+            .filter(|w| {
+                !c.page.cells.iter().any(|n| {
+                    !n.text.trim().is_empty()
+                        && n.bbox[0] < w.bbox[2]
+                        && n.bbox[2] > w.bbox[0]
+                        && n.bbox[1] < w.bbox[3]
+                        && n.bbox[3] > w.bbox[1]
+                })
+            })
+            .collect::<Vec<_>>();
+        if !fresh.is_empty() {
+            c.page.cells.extend(fresh);
+            c.recognized.push(r);
+        }
+    }
+    Ok(())
+}
 /// Render a one-based page at the requested pixels per PDF point, on white.
 pub fn render_page(bytes: &[u8], number: usize, scale: f32) -> Result<image::RgbImage> {
     raster(

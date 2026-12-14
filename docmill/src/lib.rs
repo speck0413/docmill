@@ -16,6 +16,8 @@ pub use index::{
     IndexTable, LineRange,
 };
 mod limits;
+mod ocr;
+pub use ocr::OcrMode;
 mod office;
 mod pdf;
 pub use pdf::render_page;
@@ -52,6 +54,8 @@ pub struct Page {
     pub bounds: Vec<[f32; 4]>,
     pub blocks: Vec<Block>,
     pub no_text: bool,
+    /// The page's text was recognized by OCR.
+    pub ocr: bool,
 }
 #[derive(Debug, Clone)]
 pub struct Cell {

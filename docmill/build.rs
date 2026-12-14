@@ -26,6 +26,16 @@ fn main() {
                 format!("tableformer/{variant}/tableformer_{variant}.safetensors"),
                 digest,
             ),
+            (
+                "OCR_DETECTION",
+                "ppocr/PP-OCRv6_det_small.onnx".into(),
+                "090f04abcd9d9a7498bc4ebf677e4cb9bdce1fe4197ddb7e529f1ef44e1ff94f",
+            ),
+            (
+                "OCR_RECOGNITION",
+                "ppocr/PP-OCRv6_rec_small.onnx".into(),
+                "6f327246b50388f3c176ae304bd95767ea6dc0c9ae92153ef8cbe210b3c14884",
+            ),
         ] {
             let file = root.join(path);
             assert!(

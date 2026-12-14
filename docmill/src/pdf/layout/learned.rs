@@ -197,9 +197,16 @@ fn match_cells(page: &Page, rect: Rect, pred: tableformer::Cells) -> Option<Vec<
 // A detector's loose crop can drop the first rail, include the previous
 // heading or break a table in half. Resolve physically connected grids
 // on the page before assigning text to the remaining regions.
-fn physical_tables(c: &mut Canvas) {
+fn physical_tables(c: &mut Canvas, listings: &[Rect]) {
     for (_, block, rect) in native_tables(c) {
         let Block::Table(grid) = block else { continue };
+        // A frame around a program listing is not a table.
+        if listings
+            .iter()
+            .any(|&l| post::coverage(rect, l) > 0.5 || post::coverage(l, rect) > 0.8)
+        {
+            continue;
+        }
         // A ruled frame around numbered figures is page layout.
         if c.page
             .cells
@@ -353,8 +360,31 @@ fn exclude_listings(c: &mut Canvas) {
 }
 
 pub(crate) fn prepare(c: &mut Canvas, pdf: &RenderPdf) {
-    physical_tables(c);
+    let listings = listing::find(
+        &c.page.cells.iter().collect::<Vec<_>>(),
+        &c.rules,
+        c.page.width,
+    )
+    .into_iter()
+    .map(|l| l.rect)
+    .collect::<Vec<_>>();
+    physical_tables(c, &listings);
     exclude_listings(c);
+    // Font and line evidence for a listing outranks the detector, which
+    // can see a framed listing with line numbers as a table.
+    for &l in &listings {
+        c.detected.retain(|r| {
+            matches!(post::LABELS[r.label], Header | Footer)
+                || post::coverage(r.rect, l) < 0.5
+                    && !(matches!(post::LABELS[r.label], Table | Index | Code)
+                        && post::coverage(l, r.rect) > 0.5)
+        });
+        c.detected.push(heron::Region {
+            rect: l,
+            label: post::LABELS.iter().position(|l| *l == Code).unwrap(),
+            score: 1.,
+        });
+    }
     let scale = 1024. / c.page.height;
     let mut image = None;
     for r in c.detected.iter().filter(|r| post::LABELS[r.label] == Table) {
@@ -832,18 +862,10 @@ pub(super) fn assemble(
             }
             Table | Index => blocks.extend(table(c, r, base)),
             Code => {
-                let rows = lines(
-                    r.cells
-                        .iter()
-                        .map(|&j| Part::from(&page.cells[j]))
-                        .collect(),
-                );
+                let cells = r.cells.iter().map(|&j| &page.cells[j]).collect::<Vec<_>>();
                 blocks.push(Block::Code(
                     String::new(),
-                    rows.iter()
-                        .map(|row| flatten(row).t)
-                        .collect::<Vec<_>>()
-                        .join("\n"),
+                    listing::text(&cells, page.width),
                 ));
             }
             _ => {

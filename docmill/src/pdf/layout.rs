@@ -2,6 +2,7 @@ pub(super) mod captions;
 mod contents;
 mod equations;
 mod labels;
+pub(super) mod listing;
 pub(super) use equations::equation_fractions;
 mod reading;
 use super::*;
@@ -589,6 +590,13 @@ fn finish_page(d: &mut Document, mut page: Page, rules: &[[f32; 4]], strokes: &[
     d.pages.push(page);
 }
 
+fn pad([l, t, r, b]: [f32; 4], m: f32) -> [f32; 4] {
+    [l - m, t - m, r + m, b + m]
+}
+/// The whole of `inner` lies inside `outer`.
+fn enclosed(outer: [f32; 4], inner: [f32; 4]) -> bool {
+    inner[0] >= outer[0] && inner[1] >= outer[1] && inner[2] <= outer[2] && inner[3] <= outer[3]
+}
 fn ink(t: &str) -> usize {
     t.chars().filter(|c| !c.is_whitespace()).count()
 }
@@ -802,14 +810,36 @@ pub(super) fn assemble(
                 .filter(|cell| {
                     !cell.text.trim().is_empty()
                         && !running(cell, page.height)
-                        && !c.regions.iter().any(|r| figures::inside(*r, cell.bbox))
+                        && !c
+                            .regions
+                            .iter()
+                            .chain(&c.recognized)
+                            .any(|r| figures::inside(*r, cell.bbox))
                 })
                 .map(Part::from)
                 .collect();
-            let (art, rules): (Vec<_>, Vec<_>) = c
+            let (art, mut rules): (Vec<_>, Vec<_>) = c
                 .rules
                 .into_iter()
                 .partition(|s| c.regions.iter().any(|&r| figures::inside(r, *s)));
+            let eligible = page
+                .cells
+                .iter()
+                .filter(|cell| {
+                    !running(cell, page.height)
+                        && !c
+                            .regions
+                            .iter()
+                            .chain(&c.recognized)
+                            .any(|r| figures::inside(*r, cell.bbox))
+                })
+                .collect::<Vec<_>>();
+            for l in listing::find(&eligible, &rules, page.width) {
+                parts.retain(|p| !figures::inside(l.rect, [p.x, p.top, p.end, p.bottom]));
+                let frame = pad(l.rect, 12.);
+                rules.retain(|s| !enclosed(frame, *s));
+                placed.push((l.rect[1], Block::Code(String::new(), l.text), l.rect));
+            }
             grids(&mut parts, &rules, &mut placed);
             columns(&mut page, parts, placed, &rules, base);
             finish_page(d, page, &art, &c.strokes);

@@ -2,8 +2,37 @@
 
 ## Unreleased
 
+### Added
+
+- OCR for scanned and image-only PDF pages, and for pages whose text is
+  mostly undecodable glyphs, with PP-OCRv6 on the pure-Rust rten engine.
+  Raster pictures covering at least 5% of a page are read too; their
+  words become the picture's text children. A good text layer is never
+  replaced. `--ocr auto|off|force` (`Options::ocr`, default auto) selects
+  when. The full build embeds the models; the default build uses them
+  from `$DOCMILL_MODELS/ppocr/` when present and otherwise skips OCR with
+  one warning.
+- Pages without a usable text layer are reported in JSON as
+  `pages.<N>.docmill__text_layer` (`"none"` or `"ocr"`), as well as by
+  the per-page warning and marker item.
+
+### Changed
+
+- A page whose glyphs are mostly undecodable is read by OCR when models
+  are available, instead of failing the conversion. It still fails when
+  OCR reads less than half as many characters as the page has glyphs.
+
 ### Fixed
 
+- Program listings (C SDK examples, register snippets, shell and
+  assembler examples) become code items, fenced in Markdown with their
+  line breaks, indentation and line numbers, never tables. A listing is
+  found from monospaced fonts, by name or by equal glyph widths, and from
+  its line structure; its source path line ("Pico Examples: ...") stays
+  as the first line, as in Docling. A frame or a line-number divider no
+  longer makes a two-column table. In the full build the font and line
+  evidence outranks the layout model's table or picture region, and the
+  model's own code regions keep their indentation.
 - Figure captions in capitals ("FIGURE 2-1:"), without a stop or a space
   ("Fig.3 Pulse Waveform", "Figure 5 Typical Application", "图1 典型应用")
   or with a dash ("Figure 4 - Enable") are recognised; a sentence such as

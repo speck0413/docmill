@@ -307,9 +307,10 @@ package this script.
 `Page::name` holds the worksheet name. Native PDF cells use left, top, right
 and bottom in points from the rotated crop box's upper left. JSON provenance
 uses the origin specified on each box, bottom left for PDFs. Vertical
-extents are estimates based on the em size. Inspect `Page::no_text` and
-warnings for possible scans. An empty text layer may also indicate a blank
-page or an unsupported font. No page OCR runs.
+extents are estimates based on the em size. Inspect `Page::no_text`,
+`Page::ocr` and warnings for possible scans. An empty text layer may also
+indicate a blank page or an unsupported font. Cells recognized by OCR use
+the font name `OCR`; see [OCR](#ocr).
 
 ## PDF rendering and layout
 
@@ -323,8 +324,9 @@ for grouping and provenance rules.
 
 The two builds share the API and CLI. No model directory is needed for
 the default. To build the full version, point DOCMILL_MODELS at the
-directory containing `heron/model.safetensors` and
-`tableformer/fast/tableformer_fast.safetensors`. For checkpoint comparisons,
+directory containing `heron/model.safetensors`,
+`tableformer/fast/tableformer_fast.safetensors` and the two OCR models
+in `ppocr/` (see [OCR](#ocr)). For checkpoint comparisons,
 set `DOCMILL_TABLEFORMER=accurate` at build time to substitute
 `tableformer/accurate/tableformer_accurate.safetensors`. Only the selected
 variant is linked. Include NOTICE, LICENSE-APACHE and LICENSE-CDLA with
@@ -352,6 +354,52 @@ unresolved table regions with at least four text runs. Malformed spans
 and weak token coverage fall back to aligned text extraction. Page-local
 reading order uses a directed graph of overlapping columns and rows.
 Only full has learned labels for captions, footnotes and furniture.
+
+## OCR
+
+Scanned or image-only pages have no text layer. docmill recognizes their
+text with PP-OCRv6 (the PaddleOCR models that Docling runs through
+RapidOCR), on the pure-Rust rten engine: no Python, ONNX Runtime,
+Tesseract or other system library. `--ocr` (`Options::ocr`) selects when:
+
+* `auto` (default): pages with no text, or whose text is mostly
+  undecodable or private-use glyphs, and raster pictures covering at
+  least 5% of a page. A good text layer is never replaced. Words found
+  in a picture, where the text layer has none, become the picture's
+  text children in JSON and its quoted labels in Markdown, like native
+  figure labels.
+* `off`: never.
+* `force`: every page's text layer is replaced by recognized text.
+
+The full build embeds the models. The default build embeds none: it
+uses `$DOCMILL_MODELS/ppocr/PP-OCRv6_det_small.onnx` and
+`PP-OCRv6_rec_small.onnx` at run time when present, and otherwise skips
+OCR with one warning, `OCR skipped on N page(s): ...`. Pages render at
+216 dpi for OCR, as in Docling. On an 8-page scanned test set made from
+datasheet pages, recall of the original text layer's characters was
+0.90 (Docling 2.157 with RapidOCR: 0.90) at about 2 seconds per page on
+12 CPU threads (Docling: about 7).
+
+Models: PP-OCRv6_det_small.onnx and PP-OCRv6_rec_small.onnx from
+https://www.modelscope.cn/models/RapidAI/RapidOCR (v3.10.0,
+`onnx/PP-OCRv6/det` and `onnx/PP-OCRv6/rec`), Apache License 2.0
+(PaddleOCR models, ONNX conversion by RapidOCR). Redistribution in the
+full binary is permitted; see NOTICE for attribution and SHA-256 digests.
+The recognition alphabet is read from the model's ONNX metadata.
+
+Every page without a usable text layer is reported, with or without OCR:
+
+* a warning per page on stderr (`Document::warnings`), starting
+  `page N: no extractable text` when no text was found, or reading
+  `page N: no usable text layer, text recognized by OCR`;
+* in JSON, the page entry `pages.<N>.docmill__text_layer` is `"none"`
+  (no text found) or `"ocr"` (text came from OCR). Docling's page model
+  ignores the key. Pages with a native text layer omit it;
+* when no text was found, a `[Page N has no text layer]` text item whose
+  `meta.docmill__no_text_layer` is true.
+
+`--strict-docling` omits the JSON key and the marker item, not the
+warnings.
 
 ## Build and verify
 
@@ -395,6 +443,14 @@ Evaluation reads originals from `corpus/docs` and raw exports from
   Mixed columns, diagrams, complex spans, font substitutions and vertical
   scripts can produce incorrect reading order or values. Check important
   cells against the original page.
+* OCR recognizes horizontal printed text. Rotated or handwritten text,
+  very small print and text over busy backgrounds may be missed or
+  misread. OCR words are not checked against a dictionary.
+* Program listings are found from monospaced fonts (by name or equal
+  glyph widths) and line structure. They become code items with their
+  line breaks, indentation and printed line numbers, and the source path
+  printed above them as the first line. Monospaced tables without code
+  punctuation stay tables.
 * Office readers handle common parts and use cached spreadsheet values.
   Custom number and date formats, formulas without cached values, master
   styles, charts, tracked edits and floating content may lose detail.

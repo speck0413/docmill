@@ -24,6 +24,18 @@ one unmodified safetensors checkpoint. SHA-256 digests
 fast      3119563aab5a7c96fda4d621119b63fd8806272b86c30936d15507616422f718
 accurate  2a7d6c924b3cd12fb99a09280ca9c33a89c5d60b93253617d2e088c1a40374d9
 
+PP-OCRv6 small text detection and text recognition models, PaddleOCR
+(https://github.com/PaddlePaddle/PaddleOCR), Copyright (c) PaddlePaddle
+Authors, Apache License 2.0, reproduced in LICENSE-APACHE. ONNX conversion
+by RapidOCR (https://github.com/RapidAI/RapidOCR), Apache License 2.0,
+from https://www.modelscope.cn/models/RapidAI/RapidOCR at v3.10.0
+(onnx/PP-OCRv6/det and onnx/PP-OCRv6/rec). The full binary embeds both
+files unmodified. SHA-256 digests
+PP-OCRv6_det_small.onnx  090f04abcd9d9a7498bc4ebf677e4cb9bdce1fe4197ddb7e529f1ef44e1ff94f
+PP-OCRv6_rec_small.onnx  6f327246b50388f3c176ae304bd95767ea6dc0c9ae92153ef8cbe210b3c14884
+The detection and recognition pre- and postprocessing follows RapidOCR's
+PP-OCR pipeline (Apache License 2.0), which docling uses for OCR.
+
 The table04_rs, OTSL and reading_order_rb algorithm ports follow Docling
 and docling-ibm-models. Modifications include channels-last CPU kernels,
 cached attention, native PDF token matching and page-local graph traversal.

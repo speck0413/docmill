@@ -4,7 +4,7 @@ The following inventory comes from `cargo metadata --offline --locked --all-feat
 It includes all registry packages in the resolved graph, including build,
 procedural macro and target-specific dependencies. License expressions are the
 published Cargo values. The workspace packages are MIT.
-The full build embeds Heron and one TableFormer checkpoint. The default build has no model dependencies.
+The full build embeds Heron, one TableFormer checkpoint and the two PP-OCRv6 OCR models. The default build embeds no model weights.
 See NOTICE for the upstream port attribution.
 
 Direct uses
@@ -39,6 +39,12 @@ Direct uses
   Candle's Rust matrix backend. rayon distributes pages across CPU workers.
   sha2 verifies the checkpoints at build time. No CUDA, Metal, native BLAS
   or Python runtime is linked.
+* rten runs the OCR models (ONNX) on the CPU in pure Rust, with
+  rten-tensor for their inputs and outputs. It is in both builds: the
+  default build loads the models from DOCMILL_MODELS at run time when
+  present. rten lists wasm-bindgen for WebAssembly targets only.
+* PP-OCRv6 small text detection and recognition (PaddleOCR, converted to
+  ONNX by RapidOCR) are Apache-2.0. See NOTICE. The full build embeds them.
 * docling-project/docling-layout-heron is Apache-2.0. See NOTICE for
   attribution and SHA-256. docling-project/docling-models TableFormer (fast
   or accurate) is CDLA-Permissive-2.0. See LICENSE-CDLA. Inference and
@@ -222,6 +228,14 @@ the MPL-2.0 CSS dependencies.
 | reborrow | 0.5.5 | MIT |
 | redox_syscall | 0.5.18 | MIT |
 | roxmltree | 0.21.2 | MIT OR Apache-2.0 |
+| rten | 0.24.0 | MIT OR Apache-2.0 |
+| rten-base | 0.24.0 | MIT OR Apache-2.0 |
+| rten-gemm | 0.24.0 | MIT OR Apache-2.0 |
+| rten-onnx | 0.24.0 | MIT OR Apache-2.0 |
+| rten-shape-inference | 0.24.0 | MIT OR Apache-2.0 |
+| rten-simd | 0.24.0 | MIT OR Apache-2.0 |
+| rten-tensor | 0.24.0 | MIT OR Apache-2.0 |
+| rten-vecmath | 0.24.0 | MIT OR Apache-2.0 |
 | rustc-hash | 2.1.4 | Apache-2.0 OR MIT |
 | rustversion | 1.0.23 | MIT OR Apache-2.0 |
 | ryu | 1.0.23 | Apache-2.0 OR BSL-1.0 |
@@ -259,6 +273,7 @@ the MPL-2.0 CSS dependencies.
 | tiff | 0.11.3 | MIT |
 | tinyvec | 1.13.3 | Zlib OR Apache-2.0 OR MIT |
 | typed-path | 0.12.4 | MIT OR Apache-2.0 |
+| typeid | 1.0.3 | MIT OR Apache-2.0 |
 | typenum | 1.20.1 | MIT OR Apache-2.0 |
 | unicase | 2.10.0 | MIT OR Apache-2.0 |
 | unicode-bidi | 0.3.18 | MIT OR Apache-2.0 |
@@ -271,6 +286,10 @@ the MPL-2.0 CSS dependencies.
 | version_check | 0.9.5 | MIT/Apache-2.0 |
 | walkdir | 2.5.1 | Unlicense/MIT |
 | wasip2 | 1.0.4+wasi-0.2.12 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
+| wasm-bindgen | 0.2.130 | MIT OR Apache-2.0 |
+| wasm-bindgen-macro | 0.2.130 | MIT OR Apache-2.0 |
+| wasm-bindgen-macro-support | 0.2.130 | MIT OR Apache-2.0 |
+| wasm-bindgen-shared | 0.2.130 | MIT OR Apache-2.0 |
 | weezl | 0.1.12 | MIT OR Apache-2.0 |
 | weezl | 0.2.1 | MIT OR Apache-2.0 |
 | winapi-util | 0.1.11 | Unlicense OR MIT |

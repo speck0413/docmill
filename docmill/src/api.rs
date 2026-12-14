@@ -65,6 +65,8 @@ pub struct Options {
     pub strict_docling: bool,
     /// Separate small raised numeric runs from surrounding words in PDFs.
     pub docling_spacing: bool,
+    /// When to recognize text in PDF pages and pictures (default auto).
+    pub ocr: crate::OcrMode,
     /// Append presenter notes to their slide in PPTX documents (default off).
     pub speaker_notes: bool,
     /// PDF pages, slides, or worksheets. Other formats have one logical page.

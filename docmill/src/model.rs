@@ -151,6 +151,12 @@ impl DoclingDocument {
         if let Some(n) = page.number {
             self.0["pages"][n.to_string()] =
                 json!({"page_no":n,"size":{"width":page.width,"height":page.height}});
+            // Docling's page model ignores unknown keys. Say where a page's
+            // text did not come from its text layer.
+            if !doc.strict_docling && (page.no_text || page.ocr) {
+                self.0["pages"][n.to_string()]["docmill__text_layer"] =
+                    json!(if page.no_text { "none" } else { "ocr" });
+            }
             match doc.kind.as_str() {
                 "pptx" => root = self.group(&root, "chapter", &format!("slide-{}", n - 1)),
                 "xlsx" => root = self.group(&root, "sheet", &page.name),
@@ -589,6 +595,15 @@ impl DoclingDocument {
     pub fn remove_figure_labels(&mut self) {
         use std::collections::{HashMap, HashSet};
         let mut owners = HashSet::new();
+        for page in self.0["pages"]
+            .as_object_mut()
+            .into_iter()
+            .flat_map(|p| p.values_mut())
+        {
+            if let Some(obj) = page.as_object_mut() {
+                obj.remove("docmill__text_layer");
+            }
+        }
         for picture in self.0["pictures"].as_array_mut().into_iter().flatten() {
             if let Some(meta) = picture.get_mut("meta").and_then(V::as_object_mut)
                 && meta.remove("docmill__label_rows").is_some()
