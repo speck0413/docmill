@@ -167,6 +167,8 @@ struct Scope {
     level: usize,
     inline: bool,
     page: usize,
+    /// A caption printed by its table or picture: docling-core prints its text only.
+    caption: bool,
 }
 struct Writer<'a> {
     compact: bool,
@@ -180,6 +182,19 @@ struct Writer<'a> {
 impl<'a> Writer<'a> {
     fn resolve(&self, r: &V) -> Option<&'a V> {
         self.doc.pointer(string(&r["$ref"]).strip_prefix('#')?)
+    }
+    /// 1-based position of `item` among the children of `list` when the list's first
+    /// child is an enumerated list item (docling-core `first_item_is_enumerated`).
+    fn position_number(&self, list: Option<&'a V>, item: &V) -> Option<usize> {
+        let list = list.filter(|l| l["label"] == "list")?;
+        let kids = array(&list["children"]);
+        let first = self.resolve(kids.first()?)?;
+        if first["label"] != "list_item" || first["enumerated"] != true {
+            return None;
+        }
+        kids.iter()
+            .position(|r| r["$ref"] == item["self_ref"])
+            .map(|p| p + 1)
     }
     fn labels(&self, pic: &V) -> Vec<Vec<&'a str>> {
         let mut labels = array(&pic["children"])
@@ -349,6 +364,7 @@ impl<'a> Writer<'a> {
                 level,
                 inline,
                 page: 0,
+                caption: false,
             },
             "",
             &mut render,
@@ -433,6 +449,7 @@ impl<'a> Writer<'a> {
             depth,
             level,
             inline,
+            caption: floating,
             ..
         } = scope;
         if depth > 256
@@ -487,11 +504,16 @@ impl<'a> Writer<'a> {
             level,
             inline: true,
             page,
+            caption: false,
         };
         if label != "code" {
             for cap in array(&n["captions"]) {
                 if let Some(v) = self.resolve(cap) {
-                    self.node(v, inner, sep(out), out)
+                    let scope = Scope {
+                        caption: true,
+                        ..inner
+                    };
+                    self.node(v, scope, sep(out), out)
                 }
             }
         }
@@ -548,7 +570,7 @@ impl<'a> Writer<'a> {
                     .map(|s| s.replace('\n', "  \n"))
                     .collect::<Vec<_>>()
                     .join("\n\n");
-                decorate(s, n)
+                if floating { s } else { decorate(s, n) }
             }
         };
         if heading && !self.plain {
@@ -569,6 +591,11 @@ impl<'a> Writer<'a> {
                 marker.to_owned()
             } else if marker.chars().any(char::is_alphanumeric) {
                 format!("- {marker}")
+            } else if marker.is_empty() {
+                // docling-core: an item without its own marker in a list whose first
+                // item is enumerated takes its 1-based position among the list's children.
+                self.position_number(owner, n)
+                    .map_or_else(|| "-".into(), |k| format!("{k}."))
             } else {
                 "-".into()
             };

@@ -265,3 +265,70 @@ fn repeat_corpus() {
     }
     walk(&root.join("corpus/docs"))
 }
+
+fn graph(value: serde_json::Value) -> docmill::DoclingDocument {
+    docmill::DoclingDocument(value)
+}
+
+#[test]
+fn unmarked_items_continue_the_numbering() {
+    // docling-core: an item with no marker of its own takes its position in the list when
+    // the list's first item is enumerated; items with a bullet marker stay bullets.
+    let item = |i: usize, marker: &str, enumerated: bool, text: &str| {
+        serde_json::json!({"self_ref": format!("#/texts/{i}"), "parent": {"$ref": "#/groups/0"},
+            "children": [], "content_layer": "body", "label": "list_item",
+            "orig": text, "text": text, "marker": marker, "enumerated": enumerated})
+    };
+    let mut doc = graph(serde_json::json!({
+        "schema_name": "DoclingDocument", "version": "1.0.0", "name": "t",
+        "body": {"self_ref": "#/body", "children": [{"$ref": "#/groups/0"}],
+                 "content_layer": "body", "name": "_root_", "label": "unspecified"},
+        "groups": [{"self_ref": "#/groups/0", "parent": {"$ref": "#/body"},
+            "children": (0..6).map(|i| serde_json::json!({"$ref": format!("#/texts/{i}")})).collect::<Vec<_>>(),
+            "content_layer": "body", "name": "list", "label": "list"}],
+        "texts": [item(0, "1.", true, "one"), item(1, "", false, "plain two"),
+            item(2, "2.", true, "two"), item(3, "\u{b7}", false, "dot"),
+            item(4, "", false, "plain five"), item(5, "", false, "plain six")],
+        "pictures": [], "tables": [], "key_value_items": [], "form_items": [], "pages": {},
+    }));
+    assert_eq!(
+        doc.markdown(ImageMode::Placeholder),
+        "1. one\n2. plain two\n2. two\n- dot\n5. plain five\n6. plain six"
+    );
+    // A list that starts with a plain item keeps plain items as bullets.
+    doc.0["texts"][0]["enumerated"] = false.into();
+    doc.0["texts"][0]["marker"] = "".into();
+    assert!(
+        doc.markdown(ImageMode::Placeholder)
+            .starts_with("- one\n- plain two\n2. two")
+    );
+}
+
+#[test]
+fn caption_prints_its_text_only() {
+    let doc = |hyperlink: bool| {
+        let mut caption = serde_json::json!({"self_ref": "#/texts/0", "parent": {"$ref": "#/body"},
+            "children": [], "content_layer": "body", "label": "caption",
+            "orig": "Figure 1. Linked", "text": "Figure 1. Linked",
+            "formatting": {"bold": true, "italic": false, "underline": false,
+                           "strikethrough": false, "script": "baseline"}});
+        if hyperlink {
+            caption["hyperlink"] = "https://example.com/a.pdf".into();
+        }
+        graph(serde_json::json!({
+            "schema_name": "DoclingDocument", "version": "1.0.0", "name": "t",
+            "body": {"self_ref": "#/body", "children": [{"$ref": "#/pictures/0"}],
+                     "content_layer": "body", "name": "_root_", "label": "unspecified"},
+            "groups": [], "texts": [caption],
+            "pictures": [{"self_ref": "#/pictures/0", "parent": {"$ref": "#/body"},
+                "children": [], "content_layer": "body", "label": "picture",
+                "captions": [{"$ref": "#/texts/0"}], "references": [], "footnotes": [],
+                "prov": []}],
+            "tables": [], "key_value_items": [], "form_items": [], "pages": {},
+        }))
+    };
+    let linked = doc(true).markdown(ImageMode::Placeholder);
+    assert!(linked.starts_with("Figure 1. Linked\n"), "{linked}");
+    assert!(!linked.contains("]("), "{linked}");
+    assert_eq!(linked, doc(false).markdown(ImageMode::Placeholder));
+}
