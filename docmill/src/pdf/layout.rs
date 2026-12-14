@@ -579,7 +579,12 @@ fn finish_page(d: &mut Document, mut page: Page, rules: &[[f32; 4]], strokes: &[
         && let Some(n) = page.number
     {
         for (i, (b, &rect)) in page.blocks.iter().zip(&page.bounds).enumerate() {
-            if matches!(b, Block::Picture(_) | Block::MissingPicture) {
+            // A scanned page's own picture: its recognized text is the
+            // page's body, not labels of the picture.
+            let scan = page.ocr
+                && !page.no_text
+                && (rect[2] - rect[0]) * (rect[3] - rect[1]) >= page.width * page.height * 0.6;
+            if matches!(b, Block::Picture(_) | Block::MissingPicture) && !scan {
                 let rows = labels::figure_labels(&page, rect, rules, strokes);
                 if !rows.rows.is_empty() {
                     d.pdf_labels.insert((n, i), rows);

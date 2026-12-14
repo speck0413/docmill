@@ -1020,34 +1020,39 @@ fn recognize_page(c: &mut Canvas, cells: Vec<Cell>, d: &mut Document, forced: bo
     let n = c.page.number.expect("PDF page");
     c.page.no_text = cells.iter().all(|v| v.text.trim().is_empty());
     c.page.ocr = !c.page.no_text;
+    let area = c.page.width * c.page.height;
+    let chars = cells
+        .iter()
+        .map(|v| v.text.trim().chars().count())
+        .sum::<usize>();
+    // A scanned drawing holds a few labels, not paragraphs: its words go
+    // with the picture, as on any other raster picture, and the page still
+    // counts as one without text.
+    let sheet = c
+        .pics
+        .iter()
+        .map(|p| p.0)
+        .find(|r| (r[2] - r[0]) * (r[3] - r[1]) >= area * 0.6)
+        .filter(|_| !forced && !c.page.no_text && (chars as f32) < area * SPARSE);
     d.warnings.push(if c.page.no_text {
         format!("page {n}: no extractable text (no text layer; OCR found no text either)")
+    } else if sheet.is_some() {
+        format!(
+            "page {n}: no extractable text (no text layer; OCR read a few words in its picture)"
+        )
     } else if forced {
         format!("page {n}: text layer replaced by OCR")
     } else {
         format!("page {n}: no usable text layer, text recognized by OCR")
     });
-    let area = c.page.width * c.page.height;
-    let whole = |r: &[f32; 4]| (r[2] - r[0]) * (r[3] - r[1]) >= area * 0.6;
-    if !c.page.no_text && !forced {
-        // A scanned drawing holds a few labels, not paragraphs: it stays a
-        // picture and its words go with it, as on any other raster picture.
-        let chars = cells
-            .iter()
-            .map(|v| v.text.trim().chars().count())
-            .sum::<usize>();
-        let sheet = c.pics.iter().map(|p| p.0).find(whole);
-        if let Some(r) = sheet
-            && (chars as f32) < area * SPARSE
-        {
-            c.page.cells.clear();
-            c.words = cells;
-            c.recognized.push(r);
-            return;
-        }
-        c.pics.retain(|(r, _)| !whole(r));
-    }
-    if !c.page.no_text || forced {
+    if let Some(r) = sheet {
+        c.page.no_text = true;
+        c.page.cells.clear();
+        c.words = cells;
+        c.recognized.push(r);
+    } else if !c.page.no_text || forced {
+        // The scan itself stays a picture of the page; its text joins the
+        // body.
         c.page.cells = cells;
     }
 }

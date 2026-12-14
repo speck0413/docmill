@@ -367,8 +367,10 @@ Tesseract or other system library. `--ocr` (`Options::ocr`) selects when:
   least 5% of a page. A good text layer is never replaced. Words found
   in a picture, where the text layer has none, become the picture's
   text children in JSON and its quoted labels in Markdown, like native
-  figure labels. A scanned page with only a few words on it, such as
-  a drawing sheet, stays a picture and its words go with it.
+  figure labels. A scanned page keeps its picture; its recognized text
+  is the page's body. A scanned page with only a few words on it, such
+  as a drawing sheet, counts as a page without text: its words go with
+  the picture.
 * `off`: never.
 * `force`: every page's text layer is replaced by recognized text.
 
