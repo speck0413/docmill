@@ -421,7 +421,7 @@ pub(crate) fn find(cells: &[&Cell], rules: &[[f32; 4]], width: f32) -> Vec<Listi
 }
 
 /// Render the cells of a detected code region.
-#[cfg(feature = "full")]
+#[cfg(feature = "ml")]
 pub(crate) fn text(cells: &[&Cell], width: f32) -> String {
     let rows = rows(cells, |_| true, width);
     let refs = rows.iter().collect::<Vec<_>>();

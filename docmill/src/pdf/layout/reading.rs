@@ -173,7 +173,7 @@ pub(super) fn order(rects: &[Rect], width: f32, height: f32, rules: &[Rect]) -> 
     result
 }
 
-#[cfg(any(test, feature = "full"))]
+#[cfg(any(test, feature = "ml"))]
 pub(super) fn assign(id: usize, prefs: &[Vec<usize>], matched: &mut [Option<usize>]) {
     let mut seen = vec![false; matched.len()];
     let mut stack = vec![(id, 0)];

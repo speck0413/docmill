@@ -4,7 +4,7 @@ use lopdf::{Dictionary as Dict, Document as Pdf, Object as Obj, Stream, content:
 use std::collections::HashMap;
 mod figures;
 mod font;
-#[cfg(feature = "full")]
+#[cfg(feature = "ml")]
 mod heron;
 mod ink;
 mod layout;
@@ -13,9 +13,9 @@ pub(crate) struct FigureText {
     pub rows: Vec<Vec<(String, [f32; 4])>>,
     pub associations: Vec<Association>,
 }
-#[cfg(feature = "full")]
+#[cfg(feature = "ml")]
 mod post;
-#[cfg(feature = "full")]
+#[cfg(feature = "ml")]
 mod tableformer;
 mod text;
 use font::Font;
@@ -109,9 +109,9 @@ struct Engine<'a> {
 }
 #[derive(Default)]
 struct Canvas {
-    #[cfg(feature = "full")]
+    #[cfg(feature = "ml")]
     detected: Vec<heron::Region>,
-    #[cfg(feature = "full")]
+    #[cfg(feature = "ml")]
     tables: Vec<([f32; 4], Vec<Vec<String>>)>,
     page: Page,
     rules: Vec<[f32; 4]>,
@@ -982,7 +982,7 @@ pub fn read(out: &mut Document, data: &[u8], options: &Options) -> Result<()> {
             }
         }
     }
-    #[cfg(feature = "full")]
+    #[cfg(feature = "ml")]
     if pdf.is_none() {
         out.warnings
             .push("layout unavailable: cannot open page renderer".into());

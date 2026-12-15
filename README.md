@@ -348,16 +348,24 @@ the image. Native PDF labels appear in a quoted block under it and as
 ordinary text children of the JSON picture. See [PDF differences](DEVIATIONS.md)
 for grouping and provenance rules.
 
-The two builds share the API and CLI. No model directory is needed for
-the default. To build the full version, point DOCMILL_MODELS at the
+The builds share the API and CLI. No model directory is needed for
+the default. The `ml` build has layout and table recognition and loads
+the weights at run time: from the files set with `set_model_paths`
+(`ModelPaths`: OCR detection, OCR recognition, layout, table), else from
+`$DOCMILL_MODELS` (`heron/model.safetensors` and
+`tableformer/fast/tableformer_fast.safetensors`, or a role's set path).
+Without a layout model it uses the heuristic layout and gives the
+default build's output; a model that appears later
+is used from the next conversion. It is about 2.6 MB larger than the
+default; full is about 350 MB larger. To build the full version, point DOCMILL_MODELS at the
 directory containing `heron/model.safetensors`,
 `tableformer/fast/tableformer_fast.safetensors` and the two OCR models
 in `ppocr/` (see [OCR](#ocr)). For checkpoint comparisons,
 set `DOCMILL_TABLEFORMER=accurate` at build time to substitute
 `tableformer/accurate/tableformer_accurate.safetensors`. Only the selected
 variant is linked. Include NOTICE, LICENSE-APACHE and LICENSE-CDLA with
-full distributions. Cargo embeds the verified bytes. No model path or network
-is used by the executable at runtime. Add `--features full` to any workspace
+full distributions. Cargo embeds the verified bytes. No network is used at run time, and no
+model path is needed (a path set with `set_model_paths` still wins). Add `--features full` to any workspace
 build, test or Clippy command below, or enable `features = ["full"]` on the
 library dependency. Use release mode for CPU inference.
 
@@ -400,9 +408,10 @@ Tesseract or other system library. `--ocr` (`Options::ocr`) selects when:
 * `off`: never.
 * `force`: every page's text layer is replaced by recognized text.
 
-The full build embeds the models. The default build embeds none: it
-uses `$DOCMILL_MODELS/ppocr/PP-OCRv6_det_small.onnx` and
-`PP-OCRv6_rec_small.onnx` at run time when present, and otherwise skips
+The full build embeds the models. The default and ml builds embed none:
+they use the files set with `set_model_paths`, else
+`$DOCMILL_MODELS/ppocr/PP-OCRv6_det_small.onnx` and
+`PP-OCRv6_rec_small.onnx`, at run time when present, and otherwise skips
 OCR with one warning, `OCR skipped on N page(s): ...`. Pages render at
 216 dpi for OCR, as in Docling. On an 8-page scanned test set made from
 datasheet pages, recall of the original text layer's characters was

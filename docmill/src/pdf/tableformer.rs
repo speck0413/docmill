@@ -3,8 +3,9 @@
 use super::heron::{convolution, pool};
 use candle_core::{Device::Cpu, Result, Tensor as T};
 use candle_nn::ops::{layer_norm, sigmoid, softmax_last_dim};
-use std::{collections::HashMap, sync::OnceLock};
+use std::collections::HashMap;
 
+#[cfg(feature = "full")]
 #[test]
 fn synthetic_table() -> anyhow::Result<()> {
     let image =
@@ -46,13 +47,64 @@ fn rectangular_span() {
 
 type Heads = (Vec<[f32; 4]>, Vec<[f32; 3]>);
 type Prediction = (Vec<usize>, Vec<[f32; 4]>, Vec<[f32; 3]>);
-struct Model(HashMap<String, T>);
+/// The weights and the number of encoder and decoder layers (fast: 4 and
+/// 2, accurate: 6 and 6), read from the checkpoint.
+#[derive(Clone)]
+struct Model(HashMap<String, T>, usize, usize);
 const TAG: &str = "_tag_transformer";
 const BOX: &str = "_bbox_decoder";
 
+#[cfg(feature = "full")]
+const EMBEDDED: Option<&[u8]> = Some(include_bytes!(env!("TF_WEIGHTS")));
+#[cfg(not(feature = "full"))]
+const EMBEDDED: Option<&[u8]> = None;
+
+static MODEL: crate::models::Cache<crate::models::Source, Model> = crate::models::Cache::new();
+
+fn model() -> std::result::Result<std::sync::Arc<Model>, String> {
+    let source = crate::models::source(crate::models::Role::Table, "table")?;
+    MODEL.get(source, |s| {
+        Model::from_bytes(&s.read("table", EMBEDDED)?).map_err(|e| format!("table model: {e}"))
+    })
+}
+
+#[test]
+fn layer_counts_come_from_the_checkpoint() {
+    let z = || T::zeros(1, candle_core::DType::F32, &Cpu).unwrap();
+    let mut p = HashMap::new();
+    for i in 0..4 {
+        p.insert(format!("{TAG}._encoder.layers.{i}.linear1.weight"), z());
+    }
+    p.insert(format!("{TAG}._decoder.layers.1.norm1.bias"), z());
+    assert_eq!(layers(&p, &format!("{TAG}._encoder.layers.")), 4);
+    assert_eq!(layers(&p, &format!("{TAG}._decoder.layers.")), 2);
+    assert_eq!(layers(&p, "absent."), 0);
+}
+
+/// The highest layer number under `prefix` plus one.
+fn layers(params: &HashMap<String, T>, prefix: &str) -> usize {
+    params
+        .keys()
+        .filter_map(|k| {
+            k.strip_prefix(prefix)?
+                .split('.')
+                .next()?
+                .parse::<usize>()
+                .ok()
+        })
+        .max()
+        .map_or(0, |n| n + 1)
+}
+
 impl Model {
+    #[cfg(all(test, feature = "full"))]
     fn load() -> Result<Self> {
-        let raw = candle_core::safetensors::load_buffer(include_bytes!(env!("TF_WEIGHTS")), &Cpu)?;
+        Ok(std::sync::Arc::unwrap_or_clone(
+            model().map_err(candle_core::Error::msg)?,
+        ))
+    }
+    fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        let raw = candle_core::safetensors::load_buffer(bytes, &Cpu)?;
         let mut params = HashMap::new();
         for (name, w) in &raw {
             if w.rank() != 4 {
@@ -83,7 +135,12 @@ impl Model {
             params.insert(name.clone(), w);
             params.insert(format!("{p}.bias"), b);
         }
-        Ok(Self(params))
+        let enc = layers(&params, &format!("{TAG}._encoder.layers."));
+        let dec = layers(&params, &format!("{TAG}._decoder.layers."));
+        if enc == 0 || dec == 0 {
+            return Err(candle_core::Error::msg("not a TableFormer checkpoint"));
+        }
+        Ok(Self(params, enc, dec))
     }
     fn w(&self, p: &str, k: &str) -> &T {
         &self.0[&format!("{p}.{k}")]
@@ -181,11 +238,7 @@ impl Model {
         )
     }
     fn predict(&self, feat: &T) -> Result<Prediction> {
-        let (enc, dec) = if env!("TF_VARIANT") == "fast" {
-            (4, 2)
-        } else {
-            (6, 6)
-        };
+        let (enc, dec) = (self.1, self.2);
         let mut mem = self.block(feat.clone(), &format!("{TAG}._input_filter"), 1)?;
         for i in 0..enc {
             let p = format!("{TAG}._encoder.layers.{i}");
@@ -381,7 +434,6 @@ pub(super) struct Cells {
     pub boxes: Vec<[f32; 4]>,
 }
 pub(super) fn recognize(img: &image::RgbImage, scale: f32, rect: [f32; 4]) -> Option<Cells> {
-    static MODEL: OnceLock<Result<Model>> = OnceLock::new();
     let [x, y, u, v] = rect.map(|s| (s * scale).round() as u32);
     let w = u.min(img.width()).checked_sub(x)?;
     let h = v.min(img.height()).checked_sub(y)?;
@@ -389,7 +441,7 @@ pub(super) fn recognize(img: &image::RgbImage, scale: f32, rect: [f32; 4]) -> Op
         return None;
     }
     let crop = image::imageops::crop_imm(img, x, y, w, h).to_image();
-    let m = MODEL.get_or_init(Model::load).as_ref().ok()?;
+    let m = model().ok()?;
     let (tags, boxes, _) = m.predict(&m.features(&crop).ok()?).ok()?;
     let ids = structure(&tags)?;
     if ids.len() < 2 || !(2..=64).contains(&ids[0].len()) {

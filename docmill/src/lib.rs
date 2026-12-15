@@ -16,6 +16,8 @@ pub use index::{
     IndexTable, LineRange,
 };
 mod limits;
+mod models;
+pub use models::{LEARNED_LAYOUT, ModelPaths, Role as ModelRole, model_path, set_model_paths};
 mod ocr;
 pub use ocr::OcrMode;
 mod office;

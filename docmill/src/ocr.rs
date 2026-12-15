@@ -1,13 +1,14 @@
 //! Optical character recognition for pages and pictures without a text
 //! layer: PP-OCR text detection (differentiable binarization) and line
-//! recognition (CTC), run on the pure-Rust rten engine. The full build
-//! embeds the models. Other builds load them at run time from
-//! `$DOCMILL_MODELS/ppocr/` when present and otherwise skip OCR.
+//! recognition (CTC), run on the pure-Rust rten engine. The models come
+//! from the paths set with `set_model_paths`, else `$DOCMILL_MODELS/ppocr/`,
+//! else (full build) the embedded copies; without any, OCR is skipped.
+use crate::models::{self, Cache, Role, Source};
 use image::GrayImage;
 use rten::Model;
 use rten_tensor::prelude::*;
 use rten_tensor::{NdTensor, Tensor};
-use std::sync::OnceLock;
+use std::sync::Arc;
 
 /// When to recognize text in rendered pages and pictures.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -42,11 +43,6 @@ pub(crate) struct Word {
     /// Height of the box, for the type size.
     pub line: f32,
 }
-
-#[cfg(not(feature = "full"))]
-const DETECTION: &str = "PP-OCRv6_det_small.onnx";
-#[cfg(not(feature = "full"))]
-const RECOGNITION: &str = "PP-OCRv6_rec_small.onnx";
 
 /// The recognition model stores its alphabet, one symbol per line, in the
 /// ONNX metadata entry `character` (ModelProto field 14).
@@ -116,33 +112,28 @@ fn engine_from(det: Vec<u8>, rec: Vec<u8>) -> Result<Engine, String> {
 }
 
 #[cfg(feature = "full")]
-fn load() -> Result<Engine, String> {
-    engine_from(
-        include_bytes!(env!("OCR_DETECTION_WEIGHTS")).to_vec(),
-        include_bytes!(env!("OCR_RECOGNITION_WEIGHTS")).to_vec(),
-    )
-}
-
+const EMBEDDED: [Option<&[u8]>; 2] = [
+    Some(include_bytes!(env!("OCR_DETECTION_WEIGHTS"))),
+    Some(include_bytes!(env!("OCR_RECOGNITION_WEIGHTS"))),
+];
 #[cfg(not(feature = "full"))]
-fn load() -> Result<Engine, String> {
-    let dir = std::env::var_os("DOCMILL_MODELS")
-        .map(|d| std::path::PathBuf::from(d).join("ppocr"))
-        .ok_or("no OCR models (set DOCMILL_MODELS or use the full build)")?;
-    let read = |name: &str| {
-        let path = dir.join(name);
-        std::fs::read(&path).map_err(|e| format!("OCR model {}: {e}", path.display()))
-    };
-    engine_from(read(DETECTION)?, read(RECOGNITION)?)
-}
+const EMBEDDED: [Option<&[u8]>; 2] = [None, None];
 
-static ENGINE: OnceLock<Result<Engine, String>> = OnceLock::new();
+static ENGINE: Cache<(Source, Source), Engine> = Cache::new();
 
-fn engine() -> Result<&'static Engine, &'static str> {
-    ENGINE.get_or_init(load).as_ref().map_err(String::as_str)
+fn engine() -> Result<Arc<Engine>, String> {
+    let det = models::source(Role::OcrDetection, "OCR detection")?;
+    let rec = models::source(Role::OcrRecognition, "OCR recognition")?;
+    ENGINE.get((det, rec), |(det, rec)| {
+        engine_from(
+            det.read("OCR detection", EMBEDDED[0])?,
+            rec.read("OCR recognition", EMBEDDED[1])?,
+        )
+    })
 }
 
 /// Why OCR cannot run, if it cannot.
-pub(crate) fn unavailable() -> Option<&'static str> {
+pub(crate) fn unavailable() -> Option<String> {
     engine().err()
 }
 

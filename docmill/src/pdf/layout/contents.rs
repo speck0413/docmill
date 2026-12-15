@@ -25,7 +25,7 @@ pub(super) fn entry(row: &[Part]) -> bool {
         && leader(row.iter().map(|p| p.t.as_str()))
 }
 
-#[cfg(feature = "full")]
+#[cfg(feature = "ml")]
 pub(super) fn detected(page: &Page) -> bool {
     // Detector regions often classify an entire list as one table.
     let mut ys = Vec::new();

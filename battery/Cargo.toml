@@ -6,6 +6,7 @@ edition = "2024"
 license = "MIT"
 
 [features]
+ml = ["docmill/ml"]
 full = ["docmill/full"]
 
 [dependencies]

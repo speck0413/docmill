@@ -38,4 +38,8 @@ gemm = {version="0.19",features=["x86-v4"],optional=true}
 sha2 = {version="0.11",optional=true}
 
 [features]
-full = ["dep:candle-core", "dep:candle-nn","dep:gemm","dep:sha2"]
+# Layout and table recognition, with the weights loaded at run time
+# (set_model_paths or $DOCMILL_MODELS).
+ml = ["dep:candle-core", "dep:candle-nn", "dep:gemm"]
+# ml with every model embedded at build time from $DOCMILL_MODELS.
+full = ["ml", "dep:sha2"]

@@ -6,7 +6,7 @@ pub(super) mod listing;
 pub(super) use equations::equation_fractions;
 mod reading;
 use super::*;
-#[cfg(feature = "full")]
+#[cfg(feature = "ml")]
 pub(super) use learned::prepare;
 #[derive(Clone)]
 struct Part {
@@ -664,6 +664,10 @@ pub(super) fn assemble(
     pdf: Option<&RenderPdf>,
     options: &Options,
 ) -> anyhow::Result<()> {
+    // The layout model reads rendered pages. Without it, or without a
+    // renderer, the heuristic layout gives the default build's output.
+    #[cfg(feature = "ml")]
+    let use_model = pdf.is_some() && heron::model().is_ok();
     let mut sizes = HashMap::new();
     let mut margins = HashMap::new();
     let signature = |cell: &Cell, y: f32| {
@@ -716,8 +720,8 @@ pub(super) fn assemble(
     // speculative work during parallel inference and stop between pages.
     for batch in cs.chunks_mut(12) {
         options.check_cancelled()?;
-        #[cfg(feature = "full")]
-        if let Some(pdf) = pdf {
+        #[cfg(feature = "ml")]
+        if use_model && let Some(pdf) = pdf {
             heron::infer(pdf, batch, options)?;
         }
         for canvas in batch {
@@ -787,13 +791,13 @@ pub(super) fn assemble(
                 .is_none()
                 .then(|| figures::vectors::find(&c))
                 .flatten();
-            #[cfg(feature = "full")]
-            if pdf.is_some() && panels.is_none() {
+            #[cfg(feature = "ml")]
+            if use_model && panels.is_none() {
                 let words = std::mem::take(&mut c.words);
                 c.page.cells.extend(words);
             }
-            #[cfg(feature = "full")]
-            if pdf.is_some()
+            #[cfg(feature = "ml")]
+            if use_model
                 && panels.is_none()
                 && learned::assemble(d, &mut c, &mut crops, base, running, vectors.as_deref())
             {
@@ -885,7 +889,7 @@ fn compact_assets(d: &mut Document) {
     }
 }
 
-#[cfg(feature = "full")]
+#[cfg(feature = "ml")]
 mod learned;
 
 #[cfg(test)]

@@ -6,7 +6,7 @@ use candle_nn::ops::{layer_norm, sigmoid, softmax_last_dim};
 use gemm as _;
 use std::collections::HashMap;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "full"))]
 #[test]
 fn synthetic_reference() -> Result<()> {
     let m = Model::load()?;
@@ -39,6 +39,7 @@ fn synthetic_reference() -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone)]
 pub(super) struct Model(HashMap<String, T>);
 fn values(x: &T) -> Result<Vec<f32>> {
     x.flatten_all()?.to_vec1()
@@ -108,10 +109,30 @@ pub(super) fn pool(x: &T, max: bool) -> Result<T> {
     })?;
     T::from_vec(v, (n / 4, c), &Cpu)
 }
+#[cfg(feature = "full")]
+const EMBEDDED: Option<&[u8]> = Some(include_bytes!(env!("HERON_WEIGHTS")));
+#[cfg(not(feature = "full"))]
+const EMBEDDED: Option<&[u8]> = None;
+
+static MODEL: crate::models::Cache<crate::models::Source, Model> = crate::models::Cache::new();
+
+/// The layout model, or why there is none.
+pub(super) fn model() -> std::result::Result<std::sync::Arc<Model>, String> {
+    let source = crate::models::source(crate::models::Role::Layout, "layout")?;
+    MODEL.get(source, |s| {
+        Model::from_bytes(&s.read("layout", EMBEDDED)?).map_err(|e| format!("layout model: {e}"))
+    })
+}
+
 impl Model {
+    #[cfg(test)]
     pub(super) fn load() -> Result<Self> {
-        let raw =
-            candle_core::safetensors::load_buffer(include_bytes!(env!("HERON_WEIGHTS")), &Cpu)?;
+        Ok(std::sync::Arc::unwrap_or_clone(
+            model().map_err(candle_core::Error::msg)?,
+        ))
+    }
+    fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        let raw = candle_core::safetensors::load_buffer(bytes, &Cpu)?;
         let mut weights = HashMap::new();
         for (key, w) in &raw {
             let Some(path) = key.strip_prefix("model.") else {
@@ -428,11 +449,7 @@ pub(super) fn infer(
     options: &crate::Options,
 ) -> anyhow::Result<()> {
     use rayon::prelude::*;
-    static MODEL: std::sync::OnceLock<Result<Model>> = std::sync::OnceLock::new();
-    let model = MODEL
-        .get_or_init(Model::load)
-        .as_ref()
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let model = model().map_err(|e| anyhow::anyhow!("{e}"))?;
     // Share the page budget across simultaneous attachment conversions.
     static POOL: std::sync::OnceLock<std::result::Result<rayon::ThreadPool, String>> =
         std::sync::OnceLock::new();
