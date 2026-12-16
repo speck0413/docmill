@@ -109,7 +109,30 @@ fn node_text(runs: &mut Vec<Run>, style: &Run, t: &str) {
     }
     append(runs, style, &out)
 }
-fn collect(e: El, mut style: Run, runs: &mut Vec<Run>) {
+/// A table cell holds no blocks. Docling writes a cell's lists and code
+/// listings inline (`- a - b`, a listing on one line), so their words stay
+/// in the cell; `collect` alone stopped at them and left the cell empty.
+fn block_in_cell(e: El, style: &Run, runs: &mut Vec<Run>) {
+    if e.value().name() == "pre" {
+        let code = raw(e).split_whitespace().collect::<Vec<_>>().join(" ");
+        node_text(runs, style, " ");
+        let listing = Run {
+            code: true,
+            ..style.clone()
+        };
+        append(runs, &listing, &code);
+        node_text(runs, style, " ");
+        return;
+    }
+    for item in e
+        .child_elements()
+        .filter(|c| matches!(c.value().name(), "li" | "dt" | "dd") && !hidden(*c))
+    {
+        node_text(runs, style, " - ");
+        collect(item, style.clone(), runs, true);
+    }
+}
+fn collect(e: El, mut style: Run, runs: &mut Vec<Run>, cell: bool) {
     match e.value().name() {
         "br" => {
             append(runs, &style, "\n");
@@ -120,6 +143,7 @@ fn collect(e: El, mut style: Run, runs: &mut Vec<Run>) {
         "em" | "i" | "var" => style.italic = true,
         "del" | "s" => style.strike = true,
         "a" => style.link = e.attr("href").map(String::from),
+        "ul" | "ol" | "dl" | "pre" if cell => return block_in_cell(e, &style, runs),
         "ul" | "ol" | "dl" | "table" | "figure" | "img" | "pre" => return,
         _ => {}
     }
@@ -131,7 +155,7 @@ fn collect(e: El, mut style: Run, runs: &mut Vec<Run>) {
         } else if let Some(a) = El::wrap(c)
             && !hidden(a)
         {
-            collect(a, style.clone(), runs)
+            collect(a, style.clone(), runs, cell)
         }
     }
 }
@@ -164,7 +188,12 @@ fn normalized(runs: Vec<Run>) -> Vec<Run> {
 }
 fn inline(e: El) -> Vec<Run> {
     let mut runs = vec![];
-    collect(e, Run::default(), &mut runs);
+    collect(e, Run::default(), &mut runs, false);
+    normalized(runs)
+}
+fn inline_cell(e: El) -> Vec<Run> {
+    let mut runs = vec![];
+    collect(e, Run::default(), &mut runs, true);
     normalized(runs)
 }
 fn image_bytes(src: &str, path: Option<&Path>) -> Option<Vec<u8>> {
@@ -224,7 +253,7 @@ fn grid(e: El) -> Result<Block> {
                     ..Default::default()
                 }]
             } else {
-                inline(cell)
+                inline_cell(cell)
             };
             total += w * h * (text.iter().map(|r| r.text.len() + 80).sum::<usize>() + 32);
             anyhow::ensure!(
@@ -448,7 +477,7 @@ impl Walk<'_> {
                                 | "mark"
                         ) && a.select(&select("img")).next().is_none()
                         {
-                            collect(a, Run::default(), &mut s);
+                            collect(a, Run::default(), &mut s, false);
                         } else {
                             self.flush(&mut s);
                             self.visit(a, level)?

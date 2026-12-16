@@ -112,3 +112,20 @@ fn description_content_keeps_its_list_owner() {
         "{s}"
     );
 }
+
+#[test]
+fn cell_lists_and_listings_stay_in_the_cell() {
+    // PHP manual pages put lists and code listings in table cells.
+    let s = parse(
+        "html",
+        br#"<table><tr><th>Key</th><th>Meaning</th></tr>
+        <tr><td>p_sign_posn</td><td><ul><li>0 - Parentheses</li><li>1 - Sign first</li></ul></td></tr>
+        <tr><td>-c</td><td>Path, e.g.:<pre>$ php -c /etc/
+$ php -c x.ini</pre>Else defaults.</td></tr></table>"#,
+    )
+    .unwrap()
+    .to_markdown();
+    assert!(s.contains("- 0 - Parentheses - 1 - Sign first"), "{s}");
+    assert!(s.contains("`$ php -c /etc/ $ php -c x.ini`"), "{s}");
+    assert!(s.contains("Else defaults."), "{s}");
+}
