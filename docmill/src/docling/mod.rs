@@ -13,3 +13,13 @@ pub mod postprocess;
 pub mod reading_order;
 pub mod table;
 pub mod types;
+
+/// The process-wide ONNX Runtime environment both models share.
+pub fn ort_environment() -> anyhow::Result<ort::environment::Environment> {
+    static ENV: std::sync::OnceLock<ort::environment::Environment> = std::sync::OnceLock::new();
+    if let Some(env) = ENV.get() {
+        return Ok(env.clone());
+    }
+    let env = ort::init().with_name("docmill").build().map_err(|e| anyhow::anyhow!("{e}"))?;
+    Ok(ENV.get_or_init(|| env).clone())
+}
