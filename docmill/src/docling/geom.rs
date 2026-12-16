@@ -191,15 +191,31 @@ impl Rect {
 /// A text line cell, as Docling's page.cells holds it (top-left origin).
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct TextCell {
+    #[serde(default)]
     pub index: usize,
     pub rect: Rect,
     pub text: String,
+    #[serde(default)]
     pub orig: String,
+    #[serde(default)]
     pub from_ocr: bool,
+    #[serde(default = "one")]
     pub confidence: f64,
+    #[serde(default)]
     pub font_name: String,
+    #[serde(default)]
     pub font_key: String,
+    #[serde(default = "yes")]
     pub left_to_right: bool,
+    #[serde(default)]
     pub rendering_mode: i32,
+    #[serde(default)]
     pub visibility: String,
+}
+
+fn one() -> f64 {
+    1.0
+}
+fn yes() -> bool {
+    true
 }

@@ -4,5 +4,12 @@
 //! Python code with the same arithmetic, so the output matches Docling's
 //! DoclingDocument; the networks run in ONNX Runtime from the same weights.
 
+pub mod assemble;
+pub mod document;
 pub mod geom;
+pub mod layout;
 pub mod parse;
+pub mod postprocess;
+pub mod reading_order;
+pub mod table;
+pub mod types;
