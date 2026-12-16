@@ -16,6 +16,8 @@ pub use index::{
     IndexTable, LineRange,
 };
 mod limits;
+#[cfg(feature = "docling")]
+pub mod docling;
 mod models;
 pub use models::{LEARNED_LAYOUT, ModelPaths, Role as ModelRole, model_path, set_model_paths};
 mod ocr;
