@@ -32,8 +32,13 @@ fn describe_index_and_version_without_opening_an_input() {
 fn export_and_replay() {
     let dir = std::env::temp_dir().join(format!("docmill-exports-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
-    let source = dir.join("source.one.html");
-    fs::write(&source,r#"<h1>Test_A</h1><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==">"#).unwrap();
+    // Markdown, as Docling does not fetch HTML images.
+    let source = dir.join("source.one.md");
+    fs::write(
+        &source,
+        "# Test_A\n\n![](data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==)\n",
+    )
+    .unwrap();
     let convert = |file: &str, opts: &[&str]| {
         let status = Command::new(env!("CARGO_BIN_EXE_docmill"))
             .current_dir(&dir)
@@ -44,7 +49,7 @@ fn export_and_replay() {
         assert!(status.success())
     };
     convert(
-        "source.one.html",
+        "source.one.md",
         &["--to", "json", "--image-export-mode", "embedded"],
     );
     convert(
@@ -70,15 +75,15 @@ fn export_and_replay() {
     let bytes = fs::read(&asset).unwrap();
     assert!(bytes.starts_with(b"\x89PNG"));
     fs::remove_file(&asset).unwrap();
-    convert("source.one.html", &["--image-export-mode", "referenced"]);
+    convert("source.one.md", &["--image-export-mode", "referenced"]);
     assert_eq!(fs::read(&asset).unwrap(), bytes);
     assert_eq!(fs::read_to_string(&path).unwrap(), first);
-    convert("source.one.html", &["--to", "text"]);
+    convert("source.one.md", &["--to", "text"]);
     assert_eq!(
         fs::read_to_string(dir.join("out/source.one.txt")).unwrap(),
         "Test_A"
     );
-    convert("source.one.html", &["--image-export-mode", "placeholder"]);
+    convert("source.one.md", &["--image-export-mode", "placeholder"]);
     assert_eq!(
         fs::read_to_string(&path).unwrap(),
         "# Test\\_A\n\n<!-- image -->"

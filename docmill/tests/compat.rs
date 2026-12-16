@@ -80,7 +80,8 @@ fn repeat_with_assets() {
         let d=docmill::parse("html",br#"<h1>A_B</h1><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==">"#).unwrap();
         assert_eq!(d.to_markdown(), "# A\\_B\n\n<!-- image -->");
         assert_eq!(d.to_text(), "A_B");
-        assert_eq!(d.assets.len(), 1);
+        // Docling does not fetch HTML images, data URIs included.
+        assert!(d.assets.is_empty());
         (
             d.markdown(ImageMode::Referenced),
             d.markdown(ImageMode::Embedded),
@@ -210,9 +211,9 @@ fn caption_has_one_owner() {
     .unwrap();
     let m = d.model(ImageMode::Placeholder);
     let table = &m.0["tables"][0];
+    // As in Docling's HTML backend, the caption sits in the body before its table.
     assert_eq!(table["captions"][0]["$ref"], "#/texts/0");
-    assert_eq!(table["children"][0], table["captions"][0]);
-    assert_eq!(m.0["texts"][0]["parent"]["$ref"], "#/tables/0");
+    assert_eq!(m.0["texts"][0]["parent"]["$ref"], "#/body");
     assert_eq!(d.to_markdown().matches("Limits").count(), 1);
 }
 

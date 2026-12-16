@@ -452,6 +452,12 @@ impl Document {
         let mut m = DoclingDocument(
             json!({"schema_name":"DoclingDocument","version":"1.13.0","name":self.name,"origin":{"mimetype":mime(&self.kind),"filename":self.filename,"binary_hash":binary_hash},"body":root("body"),"furniture":root("furniture"),"groups":[],"texts":[],"pictures":[],"tables":[],"key_value_items":[],"form_items":[],"pages":{}}),
         );
+        if let Some(g) = &self.graph {
+            for key in ["texts", "groups", "tables", "pictures"] {
+                m.0[key] = g[key].clone();
+            }
+            m.0["body"]["children"] = g["body"].clone();
+        }
         for page in &self.pages {
             m.page(self, page, mode, dir)
         }

@@ -40,7 +40,8 @@ fn asset() {
         "html",
         "<figure><img src='data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='><figcaption>Tiny</figcaption></figure>",
     );
-    assert!(d.assets[0].png.starts_with(b"\x89PNG"));
+    // Docling does not fetch HTML images, data URIs included.
+    assert!(d.assets.is_empty());
     assert!(d.to_markdown().starts_with("Tiny\n\n<!-- image -->"));
 }
 #[test]

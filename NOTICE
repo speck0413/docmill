@@ -40,6 +40,12 @@ The table04_rs, OTSL and reading_order_rb algorithm ports follow Docling
 and docling-ibm-models. Modifications include channels-last CPU kernels,
 cached attention, native PDF token matching and page-local graph traversal.
 
+The HTML reader ports Docling's HTML backend (docling/backend/html_backend.py
+and code_language.py). The tree it walks follows CPython's html.parser
+(Python Software Foundation License) feeding Beautiful Soup's tree builder
+(Copyright (c) Leonard Richardson, MIT License), because Docling parses HTML
+with them.
+
 MIT License
 
 Copyright (c) 2024 International Business Machines

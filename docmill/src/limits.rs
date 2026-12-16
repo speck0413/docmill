@@ -94,6 +94,7 @@ impl Document {
             Block::Picture(_) | Block::MissingPicture => false,
         };
         if bad(&self.filename)
+            || self.graph.as_ref().is_some_and(|g| bad(&g.to_string()))
             || self.pages.iter().any(|p| {
                 bad(&p.name)
                     || p.blocks.iter().any(block)

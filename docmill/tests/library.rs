@@ -37,12 +37,10 @@ fn path_and_named_bytes_have_the_same_source() {
     assert!(doc.to_text().contains("M_1"));
     let j: Value = serde_json::from_str(&doc.to_json()).unwrap();
     assert_eq!(j["origin"]["filename"], "part.rev.HTML");
-    let uri = j["pictures"][0]["image"]["uri"].as_str().unwrap();
-    assert!(uri.starts_with("part.rev_artifacts/"));
-    assert!(doc.to_markdown().contains(&format!("![Image]({uri})")));
+    // Docling does not fetch HTML images, data URIs included.
+    assert!(j["pictures"][0]["image"].is_null());
     let paths = doc.write_referenced_images(dir.join("assets")).unwrap();
-    assert_eq!(paths, [dir.join("assets").join(uri)]);
-    assert!(fs::read(&paths[0]).unwrap().starts_with(b"\x89PNG"));
+    assert!(paths.is_empty());
     opts.max_bytes = Some(bytes.len() - 1);
     for result in [
         convert_path(&path, &opts),

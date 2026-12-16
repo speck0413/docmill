@@ -13,8 +13,12 @@ Direct uses
 * lopdf parses objects, streams, encodings and PDF operations. encoding_rs
   supplies fallback Windows-1252 decoding.
 * zip with Rust deflate and roxmltree read Office parts. csv reads delimited records.
-* scraper and ego-tree provide HTML parsing and traversal. pulldown-cmark parses
-  Markdown in the library and in the evaluator.
+* scraper and ego-tree provide HTML parsing and traversal for Markdown input.
+  pulldown-cmark parses Markdown in the library and in the evaluator. HTML input
+  follows Docling's own reader: markup5ever supplies the HTML5 named
+  references, and fancy-regex (with regex-automata, regex-syntax, aho-corasick,
+  bit-set and bit-vec) runs Docling's code-language patterns, which use
+  lookahead.
 * fax handles Group 4 scans. image decodes raster formats and writes PNG. base64 reads inline data URLs.
 * unicode-normalization decodes styled mathematical letters and provides NFKC for the evaluator.
 * serde derives the agent index schema. serde_json represents DoclingDocument
@@ -63,6 +67,7 @@ the MPL-2.0 CSS dependencies.
 | ab_glyph_rasterizer | 0.1.10 | Apache-2.0 |
 | adler2 | 2.0.1 | 0BSD OR MIT OR Apache-2.0 |
 | aes | 0.9.4 | MIT OR Apache-2.0 |
+| aho-corasick | 1.1.5 | Unlicense OR MIT |
 | alloc-no-stdlib | 2.0.4 | BSD-3-Clause |
 | alloc-stdlib | 0.2.4 | BSD-3-Clause |
 | allocator-api2 | 0.2.22 | MIT OR Apache-2.0 |
@@ -71,6 +76,8 @@ the MPL-2.0 CSS dependencies.
 | arrayvec | 0.7.9 | MIT OR Apache-2.0 |
 | autocfg | 1.5.1 | Apache-2.0 OR MIT |
 | base64 | 0.22.1 | MIT OR Apache-2.0 |
+| bit-set | 0.8.0 | Apache-2.0 OR MIT |
+| bit-vec | 0.8.0 | Apache-2.0 OR MIT |
 | bitflags | 2.13.2 | MIT OR Apache-2.0 |
 | block-buffer | 0.12.2 | MIT OR Apache-2.0 |
 | block-padding | 0.4.2 | MIT OR Apache-2.0 |
@@ -117,6 +124,7 @@ the MPL-2.0 CSS dependencies.
 | enum-as-inner | 0.6.1 | MIT/Apache-2.0 |
 | equivalent | 1.0.3 | Apache-2.0 OR MIT |
 | euclid | 0.22.14 | MIT OR Apache-2.0 |
+| fancy-regex | 0.20.2 | MIT |
 | fastrand | 2.5.0 | Apache-2.0 OR MIT |
 | fax | 0.2.7 | MIT |
 | fdeflate | 0.3.7 | MIT OR Apache-2.0 |
@@ -228,6 +236,8 @@ the MPL-2.0 CSS dependencies.
 | read-fonts | 0.47.0 | MIT OR Apache-2.0 |
 | reborrow | 0.5.5 | MIT |
 | redox_syscall | 0.5.18 | MIT |
+| regex-automata | 0.4.19 | MIT OR Apache-2.0 |
+| regex-syntax | 0.8.12 | MIT OR Apache-2.0 |
 | roxmltree | 0.21.2 | MIT OR Apache-2.0 |
 | rten | 0.24.0 | MIT OR Apache-2.0 |
 | rten-base | 0.24.0 | MIT OR Apache-2.0 |

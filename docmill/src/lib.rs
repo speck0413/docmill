@@ -26,6 +26,8 @@ pub use pdf::render_page;
 mod model;
 mod serialize;
 pub use serialize::MarkdownOptions;
+mod dochtml;
+mod pyhtml;
 mod web;
 pub use model::{DoclingDocument, ImageMode, Output};
 use sha2::{Digest, Sha256};
@@ -43,6 +45,8 @@ pub struct Document {
     markdown_options: MarkdownOptions,
     strict_docling: bool,
     html_parents: std::collections::HashMap<usize, web::Parent>,
+    /// The items Docling's HTML backend builds, used as they are.
+    graph: Option<serde_json::Value>,
     pdf_labels: std::collections::HashMap<(usize, usize), pdf::FigureText>,
 }
 #[derive(Default, Debug)]
@@ -152,7 +156,12 @@ fn load(
     match kind {
         "pdf" => pdf::read(&mut d, data, options)?,
         "docx" | "pptx" | "xlsx" => office::read(&mut d, data, kind, options)?,
-        "html" | "htm" | "md" | "markdown" => {
+        "html" | "htm" => {
+            let text = web::decode(data, false)?;
+            literal = text.contains(char::REPLACEMENT_CHARACTER);
+            d.graph = Some(dochtml::convert(&text));
+        }
+        "md" | "markdown" => {
             let text = web::decode(data, kind.starts_with('m'))?;
             literal = text.contains(char::REPLACEMENT_CHARACTER);
             web::read(&mut d, &text, kind.starts_with('m'), local.then_some(path))?

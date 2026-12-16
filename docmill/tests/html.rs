@@ -7,7 +7,8 @@ fn charset_and_bom_precedence() {
     let examples: &[(&[u8],&str)]=&[
       (b"<meta charset=ISO-8859-1><p>R\xe9sistance 8 \xb5ohm", "Résistance 8 µohm"),
       (b"<META content='text/html; Charset = windows-1251' HTTP-EQUIV=Content-Type><p>\xf2\xee\xea","ток"),
-      (b"<!-- <meta charset=utf-8> --><p>\x93Input\x94 \x80","“Input” €"),
+      // Docling folds curly quotes to straight ones in HTML.
+      (b"<!-- <meta charset=utf-8> --><p>\x93Input\x94 \x80","\"Input\" €"),
       (b"\xef\xbb\xbf<meta charset=windows-1252><p>\xe2\x82\xac","€"),
       (b"<meta charset='utf-8'><p>\xc3\xa9", "é"),
       (b"<meta charset='bogus'><p>\x80", "€"),
@@ -125,7 +126,25 @@ $ php -c x.ini</pre>Else defaults.</td></tr></table>"#,
     )
     .unwrap()
     .to_markdown();
-    assert!(s.contains("- 0 - Parentheses - 1 - Sign first"), "{s}");
-    assert!(s.contains("`$ php -c /etc/ $ php -c x.ini`"), "{s}");
-    assert!(s.contains("Else defaults."), "{s}");
+    assert!(s.contains("| - 0 - Parentheses - 1 - Sign first "), "{s}");
+    assert!(
+        s.contains("| Path, e.g.:  ``` $ php -c /etc/ $ php -c x.ini ```  Else defaults. |"),
+        "{s}"
+    );
+}
+
+#[test]
+fn follows_docling_html_parser_tree() {
+    // Docling parses with Python's html.parser: a `<p>` holds a `<div>`, a
+    // `<?php` line is a processing instruction, content before the first
+    // heading is furniture, and an item's text runs into its listing.
+    let s = parse(
+        "html",
+        br#"<html><head><title>T</title></head><body><p>Intro <q>said</q> it&nbsp;&mdash;ok</p><h2>Sec</h2><p>a<div>b</div>c</p><pre class="php">
+<?php echo 1;
+</pre><ul><li>one<pre>x = 1</pre></li></ul></body></html>"#,
+    )
+    .unwrap()
+    .to_markdown();
+    assert_eq!(s, "## Sec\n\na\n\nb\n\nc\n\n```php\nonex = 1\n```");
 }
