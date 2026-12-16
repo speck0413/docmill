@@ -62,6 +62,20 @@ fn safe(url: &str) -> bool {
             )
     })
 }
+/// Python's `textwrap.indent`: prefix every line that is not only whitespace.
+fn indent(text: &str, prefix: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        if line
+            .chars()
+            .any(|c| !(c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)))
+        {
+            out.push_str(prefix)
+        }
+        out.push_str(line)
+    }
+    out
+}
 fn decorate(t: String, node: &V) -> String {
     let core = t.trim();
     if core.is_empty() {
@@ -167,7 +181,8 @@ struct Scope {
     level: usize,
     inline: bool,
     page: usize,
-    /// A caption printed by its table or picture: docling-core prints its text only.
+    /// A caption or footnote printed by its table, picture or code item: docling-core
+    /// prints its escaped text only (no formatting, hyperlink or hard line breaks).
     caption: bool,
 }
 struct Writer<'a> {
@@ -178,23 +193,102 @@ struct Writer<'a> {
     office: bool,
     part_number: usize,
     seen: HashSet<&'a str>,
+    /// Captions and footnotes of any item reachable from the body (docling-core
+    /// `_captions_of_some_item`, `_footnotes_of_some_item`): printed only by their item.
+    attached: HashSet<&'a str>,
+    /// The last list item had blocks after its text: docling-core leaves a blank
+    /// line before the next item.
+    gap: bool,
+    /// Rendering a rich table cell: a table met inside is flattened
+    /// (docling-core `_nested_in_table`).
+    in_cell: usize,
 }
 impl<'a> Writer<'a> {
+    /// docling-core `_collect_subtree_text`: every text in the subtree joined with
+    /// spaces (an inline group's runs as they are); a table gives its grid cells'
+    /// text, a cell repeated in each slot it spans, rich cells once.
+    fn flat(&self, n: &'a V, depth: usize) -> String {
+        if depth > 256 || n["content_layer"] == "furniture" {
+            return String::new();
+        }
+        let mut parts: Vec<String> = Vec::new();
+        if n["label"] == "table" {
+            let data = &n["data"];
+            let (h, w) = (index(&data["num_rows"]), index(&data["num_cols"]));
+            if h.saturating_mul(w) > 5_000_000 {
+                return String::new();
+            }
+            let mut grid: Vec<Option<&V>> = vec![None; h * w];
+            for c in array(&data["table_cells"]) {
+                for i in index(&c["start_row_offset_idx"])..index(&c["end_row_offset_idx"]).min(h) {
+                    for j in
+                        index(&c["start_col_offset_idx"])..index(&c["end_col_offset_idx"]).min(w)
+                    {
+                        grid[i * w + j] = Some(c)
+                    }
+                }
+            }
+            let mut rich = HashSet::new();
+            for c in grid.into_iter().flatten() {
+                let text = match self.resolve(&c["ref"]) {
+                    Some(group) => {
+                        let origin = (
+                            index(&c["start_row_offset_idx"]),
+                            index(&c["start_col_offset_idx"]),
+                        );
+                        if !rich.insert(origin) {
+                            continue;
+                        }
+                        self.flat(group, depth + 1)
+                    }
+                    None => string(&c["text"]).to_owned(),
+                };
+                if !text.is_empty() {
+                    parts.push(text)
+                }
+            }
+            return parts.join(" ");
+        }
+        let text = string(&n["text"]);
+        if string(&n["self_ref"]).starts_with("#/texts/") && !text.is_empty() {
+            parts.push(text.to_owned())
+        }
+        for r in array(&n["children"]) {
+            if let Some(child) = self.resolve(r) {
+                let t = self.flat(child, depth + 1);
+                if !t.is_empty() {
+                    parts.push(t)
+                }
+            }
+        }
+        parts.join(if n["label"] == "inline" { "" } else { " " })
+    }
+    fn mark_seen(&mut self, n: &'a V, depth: usize) {
+        self.seen.insert(string(&n["self_ref"]));
+        for r in array(&n["children"]) {
+            if let Some(child) = self.resolve(r).filter(|_| depth < 256) {
+                self.mark_seen(child, depth + 1)
+            }
+        }
+    }
     fn resolve(&self, r: &V) -> Option<&'a V> {
         self.doc.pointer(string(&r["$ref"]).strip_prefix('#')?)
     }
     /// 1-based position of `item` among the children of `list` when the list's first
     /// child is an enumerated list item (docling-core `first_item_is_enumerated`).
     fn position_number(&self, list: Option<&'a V>, item: &V) -> Option<usize> {
-        let list = list.filter(|l| l["label"] == "list")?;
+        let list = list.filter(|l| matches!(string(&l["label"]), "list" | "ordered_list"))?;
         let kids = array(&list["children"]);
         let first = self.resolve(kids.first()?)?;
         if first["label"] != "list_item" || first["enumerated"] != true {
             return None;
         }
-        kids.iter()
-            .position(|r| r["$ref"] == item["self_ref"])
-            .map(|p| p + 1)
+        // docling-core starts from -1, so an item it cannot find is numbered 0.
+        Some(
+            kids.iter()
+                .position(|r| r["$ref"] == item["self_ref"])
+                .map_or(0, |p| p + 1),
+        )
     }
     fn labels(&self, pic: &V) -> Vec<Vec<&'a str>> {
         let mut labels = array(&pic["children"])
@@ -292,7 +386,10 @@ impl<'a> Writer<'a> {
             .unwrap_or(0);
         for c in array(&data["table_cells"]) {
             let text = if let Some(group) = self.resolve(&c["ref"]) {
-                self.detached(group, depth + 1, false, 0)
+                self.in_cell += 1;
+                let text = self.detached(group, depth + 1, false, 0);
+                self.in_cell -= 1;
+                text
             } else {
                 string(&c["text"]).into()
             };
@@ -452,9 +549,11 @@ impl<'a> Writer<'a> {
             caption: floating,
             ..
         } = scope;
+        let me = string(&n["self_ref"]);
         if depth > 256
             || n["content_layer"] == "furniture"
-            || !self.seen.insert(string(&n["self_ref"]))
+            || !floating && me.starts_with("#/texts/") && self.attached.contains(me)
+            || !self.seen.insert(me)
         {
             return;
         }
@@ -481,12 +580,6 @@ impl<'a> Writer<'a> {
         } else {
             None
         };
-        let in_item = owner.is_some_and(|p| p["label"] == "list_item");
-        let before = if in_item && before == "\n" {
-            "\n\n"
-        } else {
-            before
-        };
         let start = out.text.len();
         let sep = |out: &Render| {
             if out.text.len() == start {
@@ -499,6 +592,17 @@ impl<'a> Writer<'a> {
                 }
             }
         };
+        if self.in_cell > 0 && label == "table" {
+            let text = self.flat(n, depth);
+            self.mark_seen(n, depth);
+            if !text.is_empty() {
+                let (actual, range) = out.emit(before, &text, page);
+                if let Some(idx) = &mut out.index {
+                    self.record(idx, n, &text, actual, range)
+                }
+            }
+            return;
+        }
         let inner = Scope {
             depth: depth + 1,
             level,
@@ -529,6 +633,11 @@ impl<'a> Writer<'a> {
                 children = &[];
                 self.picture(n)
             }
+            "code" if !self.plain && floating => code(
+                text,
+                string(&n["code_language"]),
+                inline || n["hyperlink"].is_string(),
+            ),
             "code" if !self.plain => decorate(
                 code(
                     text,
@@ -559,6 +668,7 @@ impl<'a> Writer<'a> {
                 self.detached(group, depth + 1, true, level)
             }
             _ if self.plain => text.to_owned(),
+            _ if floating => escape(text),
             _ => {
                 let collapsed;
                 if heading {
@@ -570,7 +680,7 @@ impl<'a> Writer<'a> {
                     .map(|s| s.replace('\n', "  \n"))
                     .collect::<Vec<_>>()
                     .join("\n\n");
-                if floating { s } else { decorate(s, n) }
+                decorate(s, n)
             }
         };
         if heading && !self.plain {
@@ -581,6 +691,7 @@ impl<'a> Writer<'a> {
             };
             value = format!("{} {}", "#".repeat(k), value.replace("  \n", " "))
         }
+        let consumed = children.len() < array(&n["children"]).len();
         if label == "list_item" {
             let marker = string(&n["marker"]);
             let m = if matches!(marker, "-" | "+" | "*")
@@ -600,6 +711,38 @@ impl<'a> Writer<'a> {
                 "-".into()
             };
             let pad = "    ".repeat(level);
+            // docling-core `_serialize_list_continuations`: unless every child is a
+            // list, all children are blocks written after the text, indented to the
+            // content column (the first marker's width plus one).
+            let blocks = children.iter().filter_map(|r| self.resolve(r)).any(|c| {
+                !matches!(string(&c["label"]), "list" | "ordered_list")
+                    && !self.seen.contains(string(&c["self_ref"]))
+            });
+            if blocks {
+                let column = " ".repeat(m.split(' ').next().unwrap_or("").len() + 1);
+                let kids: Vec<&V> = children.iter().filter_map(|r| self.resolve(r)).collect();
+                let parts: Vec<String> = kids
+                    .into_iter()
+                    .map(|c| self.detached(c, depth + 1, false, 0))
+                    .filter(|t| !t.is_empty())
+                    .map(|t| indent(&t, &column))
+                    .collect();
+                let first_sep = if string(&n["text"]).is_empty() && !consumed {
+                    "\n"
+                } else {
+                    "\n\n"
+                };
+                let item = indent(
+                    &format!("{m} {value}{first_sep}{}", parts.join("\n\n")),
+                    &pad,
+                );
+                let (actual, range) = out.emit(sep(out), &item, page);
+                if let Some(idx) = &mut out.index {
+                    self.record(idx, n, &item, actual, range)
+                }
+                self.gap = true;
+                return;
+            }
             let empty_parent = owner.is_some_and(|p| {
                 p["children"][0]["$ref"] == n["self_ref"]
                     && self
@@ -612,8 +755,8 @@ impl<'a> Writer<'a> {
                 pad.clone()
             };
             value = format!("{first}{m} {}", value.replace('\n', &format!("\n{pad}")))
-        } else if !value.is_empty() && owner.is_some_and(|p| p["label"] == "list" || in_item) {
-            let pad = " ".repeat(level * 4 + usize::from(in_item) * 2);
+        } else if !value.is_empty() && owner.is_some_and(|p| p["label"] == "list") {
+            let pad = " ".repeat(level * 4);
             value = format!("{pad}{}", value.replace('\n', &format!("\n{pad}")))
         }
         if !value.is_empty() {
@@ -627,25 +770,34 @@ impl<'a> Writer<'a> {
         } else {
             &[]
         };
-        for r in array(&n["footnotes"])
+        let attached = array(&n["footnotes"]).len() + trailing.len();
+        let list = matches!(label, "list" | "ordered_list");
+        for (i, r) in array(&n["footnotes"])
             .iter()
             .chain(trailing)
             .chain(children)
+            .enumerate()
         {
             if let Some(child) = self.resolve(r) {
                 let nested =
                     usize::from(matches!(label, "list" | "list_item") && child["label"] == "list");
+                let gap = std::mem::take(&mut self.gap) && list && out.text.len() != start;
+                let before = if gap { "\n\n" } else { sep(out) };
                 self.node(
                     child,
                     Scope {
                         inline: label == "inline",
                         level: level + nested,
+                        caption: i < attached,
                         ..inner
                     },
-                    sep(out),
+                    before,
                     out,
                 )
             }
+        }
+        if list {
+            self.gap = false
         }
     }
 }
@@ -671,8 +823,13 @@ impl DoclingDocument {
             ..Default::default()
         };
         let mime = string(&self.0["origin"]["mimetype"]);
+        let mut attached = HashSet::new();
+        collect_attached(&self.0, &self.0["body"], 0, &mut attached);
         Writer {
             doc: &self.0,
+            attached,
+            gap: false,
+            in_cell: 0,
             mode,
             plain,
             compact: options.compact_tables,
@@ -750,5 +907,24 @@ impl DoclingDocument {
             }
         }
         serde_json::to_string_pretty(&copy).unwrap()
+    }
+}
+
+/// Captions and footnotes of every item reachable from the body, pictures'
+/// children included, in all layers.
+fn collect_attached<'a>(doc: &'a V, n: &'a V, depth: usize, out: &mut HashSet<&'a str>) {
+    if depth > 256 {
+        return;
+    }
+    for key in ["captions", "footnotes"] {
+        out.extend(array(&n[key]).iter().filter_map(|r| r["$ref"].as_str()));
+    }
+    for r in array(&n["children"]) {
+        if let Some(child) = string(&r["$ref"])
+            .strip_prefix('#')
+            .and_then(|p| doc.pointer(p))
+        {
+            collect_attached(doc, child, depth + 1, out)
+        }
     }
 }
