@@ -8,6 +8,7 @@ pub mod assemble;
 pub mod document;
 pub mod geom;
 pub mod layout;
+pub mod numpy;
 pub mod parse;
 pub mod postprocess;
 pub mod reading_order;
