@@ -144,17 +144,22 @@ fn load(
     if single {
         options.check(Limit::Pages, 1)?
     }
+    // A text source that itself holds U+FFFD (a manual page quoting mangled
+    // output, say) is text, not a decoding error: decoding is strict, so only
+    // character references could add one, and those are checked when the
+    // source has none.
+    let mut literal = false;
     match kind {
         "pdf" => pdf::read(&mut d, data, options)?,
         "docx" | "pptx" | "xlsx" => office::read(&mut d, data, kind, options)?,
-        "html" | "htm" | "md" | "markdown" => web::read(
-            &mut d,
-            &web::decode(data, kind.starts_with('m'))?,
-            kind.starts_with('m'),
-            local.then_some(path),
-        )?,
+        "html" | "htm" | "md" | "markdown" => {
+            let text = web::decode(data, kind.starts_with('m'))?;
+            literal = text.contains(char::REPLACEMENT_CHARACTER);
+            web::read(&mut d, &text, kind.starts_with('m'), local.then_some(path))?
+        }
         "csv" | "tsv" => {
             let mut s = std::str::from_utf8(data)?.trim_start_matches('\u{feff}');
+            literal = s.contains(char::REPLACEMENT_CHARACTER);
             let first = s.lines().next().unwrap_or("");
             let sep = if first.len() == 5 && first.to_ascii_lowercase().starts_with("sep=") {
                 s = s.split_once('\n').unwrap_or_default().1;
@@ -202,7 +207,9 @@ fn load(
         }
         _ => return Err(Error::UnsupportedFormat(kind.to_owned()).into()),
     }
-    d.validate_text()?;
+    if !literal {
+        d.validate_text()?;
+    }
     d.validate_tables()?;
     if single {
         options.completed(1, 1)?

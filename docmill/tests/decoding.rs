@@ -193,10 +193,14 @@ fn scan_signal_has_page_provenance_and_is_visible_in_markdown() {
 
 #[test]
 fn no_replacement_in_successful_text_formats() {
-    for ext in ["html", "md", "csv"] {
-        assert!(parse(ext, "A�B".as_bytes()).is_err(), "{ext}");
-    }
+    // U+FFFD that only a character reference introduces is refused.
     assert!(parse("html", b"<p>&#xFFFD;</p>").is_err());
+    // U+FFFD written in a valid UTF-8 source is the document's own text.
+    for ext in ["html", "md", "csv"] {
+        let d = parse(ext, "A�B".as_bytes()).unwrap_or_else(|e| panic!("{ext}: {e}"));
+        let md = d.markdown(ImageMode::Placeholder);
+        assert!(md.contains("A�B"), "{ext}: {md}");
+    }
 }
 
 #[test]
