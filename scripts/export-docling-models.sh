@@ -9,14 +9,9 @@
 # Needs curl, sha256sum, uv and about 4 GB for a throwaway Python 3.13 venv with torch (CPU), kept in OUT_DIR/.work
 # and removed at the end. Licences: heron Apache-2.0, TableFormer CDLA-Permissive-2.0.
 #
-# Run it on an AMD x86-64 machine: the pinned bytes come from AMD CPUs (Zen 3 to Zen 5 agree). torch's MKL picks
-# its sqrt and matrix code by CPU vendor, so on Intel some folded constants (batch-norm scales) come out one unit
-# apart and the check below fails; no MKL setting or vendor shim evens that out.
+# The exports fold no constants (torch's MKL would round them by CPU vendor), so Intel and AMD machines give the
+# same bytes.
 set -euo pipefail
-if [ "$(uname -m)" = x86_64 ] && ! grep -qm1 'AuthenticAMD' /proc/cpuinfo; then
-  echo "export-docling-models.sh: the pinned models are made on AMD CPUs; this machine's MKL rounds differently. Run it on an AMD x86-64 machine." >&2
-  exit 1
-fi
 out=${1:?usage: export-docling-models.sh OUT_DIR}
 here=$(cd "$(dirname "$0")" && pwd)
 hf=https://huggingface.co

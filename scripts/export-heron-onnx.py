@@ -29,9 +29,11 @@ torch.manual_seed(0)
 x = torch.rand(1, 3, 640, 640)
 with torch.inference_mode():
     ref = w(x)
+# No constant folding: torch would fold batch-norm constants with MKL, whose sqrt and SGEMM round by CPU vendor
+# (Intel and AMD bytes differed). ONNX Runtime folds them when it loads the model instead.
 torch.onnx.export(w, (x,), out, input_names=["pixel_values"], output_names=["logits", "pred_boxes"],
                   dynamic_axes={"pixel_values": {0: "batch"}, "logits": {0: "batch"}, "pred_boxes": {0: "batch"}},
-                  opset_version=17, dynamo=False)
+                  opset_version=17, dynamo=False, do_constant_folding=False)
 import onnxruntime as ort
 s = ort.InferenceSession(out, providers=["CPUExecutionProvider"])
 got = s.run(None, {"pixel_values": x.numpy()})

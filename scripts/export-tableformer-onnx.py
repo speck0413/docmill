@@ -109,9 +109,11 @@ def main():
     with torch.no_grad():
         enc = Encoder(model).eval()
         memory, bbox_feat = enc(image)
+        # No constant folding: torch would fold batch-norm constants with MKL, whose sqrt and SGEMM round by CPU
+        # vendor (Intel and AMD bytes differed). ONNX Runtime folds them when it loads the model instead.
         torch.onnx.export(
             enc, (image,), out / "encoder.onnx", input_names=["image"],
-            output_names=["memory", "bbox_feat"], opset_version=17, dynamo=False,
+            output_names=["memory", "bbox_feat"], opset_version=17, dynamo=False, do_constant_folding=False,
         )
         dec = DecoderStep(model).eval()
         tags = torch.tensor([[2], [5], [5]], dtype=torch.long)
