@@ -3406,8 +3406,8 @@ const MONOSPACE: &[&str] = &[
 
 /// Decode a picture as Pillow would, with its mode for the spacer test.
 fn decode_image(b: &[u8]) -> Option<(image::DynamicImage, &'static str)> {
-    let img = image::load_from_memory(b).ok()?;
-    let mode = pil_mode(b, &img);
+    let (img, palette) = crate::paltiff::load(b)?;
+    let mode = if palette { "P" } else { pil_mode(b, &img) };
     Some((img, mode))
 }
 fn pil_mode(b: &[u8], img: &image::DynamicImage) -> &'static str {

@@ -19,6 +19,8 @@ fancy-regex = { version = "0.20", default-features = false, features = ["std", "
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 csv = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "bmp", "webp", "tiff"] }
+# Palette TIFFs, which image leaves out (paltiff.rs).
+tiff = "0.11"
 base64 = "0.22"
 encoding_rs = "0.8"
 ego-tree = "0.10"

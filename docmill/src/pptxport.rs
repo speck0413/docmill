@@ -847,7 +847,7 @@ fn decode_picture(bytes: &[u8]) -> Option<Picture> {
         // Docling rasterizes these with LibreOffice, outside the converter.
         return Some(Picture::Metafile);
     }
-    let img = image::load_from_memory(bytes).ok()?;
+    let (img, _) = crate::paltiff::load(bytes)?;
     let mut png = Cursor::new(Vec::new());
     img.write_to(&mut png, image::ImageFormat::Png).ok()?;
     Some(Picture::Image(json!({

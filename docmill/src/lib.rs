@@ -32,6 +32,7 @@ mod dochtml;
 mod docxport;
 mod latexenc;
 mod omml;
+mod paltiff;
 mod pptxport;
 mod pyhtml;
 mod web;

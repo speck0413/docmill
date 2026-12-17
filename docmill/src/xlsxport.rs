@@ -1243,7 +1243,11 @@ fn raster(bytes: &[u8]) -> Option<image::DynamicImage> {
     if !matches!(f, Png | Jpeg | Gif | Bmp | Tiff | WebP) {
         return None;
     }
-    image::load_from_memory_with_format(bytes, f).ok()
+    match image::load_from_memory_with_format(bytes, f) {
+        Ok(img) => Some(img),
+        Err(_) if f == Tiff => crate::paltiff::load(bytes).map(|(img, _)| img),
+        Err(_) => None,
+    }
 }
 
 /// A drawing part: its blips and chart references with their anchors,
