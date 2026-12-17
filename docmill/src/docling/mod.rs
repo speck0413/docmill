@@ -3,6 +3,16 @@
 //! picture images at scale 2. Every stage but the two networks is a port of the
 //! Python code with the same arithmetic, so the output matches Docling's
 //! DoclingDocument; the networks run in ONNX Runtime from the same weights.
+// The ports keep the loops and branches of the Python and C++ they follow, line for line, so they can be
+// checked against it; these lints would reshape them.
+#![allow(
+    clippy::needless_range_loop,
+    clippy::collapsible_if,
+    clippy::manual_is_multiple_of,
+    clippy::needless_question_mark,
+    clippy::question_mark,
+    clippy::too_many_arguments
+)]
 
 pub mod assemble;
 pub mod confidence;

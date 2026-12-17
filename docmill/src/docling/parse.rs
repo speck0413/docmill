@@ -210,7 +210,7 @@ impl Page {
         let n = (w as usize) * (h as usize);
         let rgba = unsafe { std::slice::from_raw_parts(p, n * 4) };
         let mut rgb = Vec::with_capacity(n * 3);
-        for px in rgba.chunks_exact(4) {
+        for px in rgba.as_chunks::<4>().0 {
             rgb.extend_from_slice(&px[..3]);
         }
         unsafe { dp_free(p as *mut c_void) };
