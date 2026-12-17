@@ -457,6 +457,33 @@ impl Document {
                 m.0[key] = g[key].clone();
             }
             m.0["body"]["children"] = g["body"].clone();
+            if let Some(pages) = g.get("pages") {
+                m.0["pages"] = pages.clone();
+            }
+            // Pictures name their image by asset index until the mode is known.
+            for p in m.0["pictures"].as_array_mut().into_iter().flatten() {
+                let Some(i) = p["image"]["uri"]
+                    .as_str()
+                    .and_then(|u| u.strip_prefix("docmill-asset:"))
+                    .and_then(|i| i.parse::<usize>().ok())
+                else {
+                    continue;
+                };
+                let a = &self.assets[i];
+                p["image"] = match mode {
+                    ImageMode::Placeholder => V::Null,
+                    ImageMode::Embedded => {
+                        p["image"]["uri"] =
+                            json!(format!("data:image/png;base64,{}", STANDARD.encode(&a.png)));
+                        p["image"].clone()
+                    }
+                    ImageMode::Referenced => {
+                        p["image"]["uri"] =
+                            json!(dir.join(&a.path).to_string_lossy().replace('\\', "/"));
+                        p["image"].clone()
+                    }
+                };
+            }
         }
         for page in &self.pages {
             m.page(self, page, mode, dir)

@@ -46,6 +46,14 @@ and code_language.py). The tree it walks follows CPython's html.parser
 (Copyright (c) Leonard Richardson, MIT License), because Docling parses HTML
 with them.
 
+The Excel reader ports Docling's Excel backend (docling/backend/msexcel_backend.py
+and backend/utils/charts.py). Where Docling relies on openpyxl
+(https://foss.heptapod.net/openpyxl/openpyxl, Copyright (c) 2010 openpyxl,
+MIT License), it follows openpyxl's loading rules: cell values and number
+formats, built-in formats, dates, merged and hyperlink ranges, drawings and
+charts. Python's float repr and str() of dates and durations are reproduced
+for the cell text.
+
 MIT License
 
 Copyright (c) 2024 International Business Machines

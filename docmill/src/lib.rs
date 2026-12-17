@@ -22,6 +22,7 @@ mod ocr;
 pub use ocr::OcrMode;
 mod office;
 mod pdf;
+mod xlsxport;
 pub use pdf::render_page;
 mod model;
 mod serialize;
@@ -155,7 +156,12 @@ fn load(
     let mut literal = false;
     match kind {
         "pdf" => pdf::read(&mut d, data, options)?,
-        "docx" | "pptx" | "xlsx" => office::read(&mut d, data, kind, options)?,
+        "docx" | "pptx" => office::read(&mut d, data, kind, options)?,
+        "xlsx" => {
+            // Cell text comes from XML, so U+FFFD is text, never a decoding error.
+            literal = true;
+            xlsxport::read(&mut d, data, options)?
+        }
         "html" | "htm" => {
             let text = web::decode(data, false)?;
             literal = text.contains(char::REPLACEMENT_CHARACTER);
