@@ -13,6 +13,7 @@ pub mod numpy;
 pub mod parse;
 pub mod pipeline;
 pub mod postprocess;
+pub mod raised;
 pub mod reading_order;
 pub mod table;
 pub mod types;

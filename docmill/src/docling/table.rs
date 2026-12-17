@@ -44,6 +44,9 @@ pub struct TableModel {
     mean: [f64; 3],
     std: [f64; 3],
     max_steps: usize,
+    /// docmill's raised and lowered run rule (`super::raised`) in cell text; off
+    /// reproduces Docling.
+    pub join_raised: bool,
 }
 
 /// What the network said about one table, for the check tool.
@@ -260,6 +263,7 @@ impl TableModel {
             mean: three(&norm["mean"])?,
             std: three(&norm["std"])?,
             max_steps: cfg["predict"]["max_steps"].as_u64().unwrap_or(1024) as usize,
+            join_raised: false,
         })
     }
 
@@ -365,7 +369,21 @@ impl TableModel {
                     end_row_offset_idx: c.end_row_offset_idx as usize,
                     start_col_offset_idx: c.start_col_offset_idx as usize,
                     end_col_offset_idx: c.end_col_offset_idx as usize,
-                    text: normalize_extracted_text(&c.tokens.join(" ")),
+                    text: normalize_extracted_text(&if self.join_raised {
+                        // Token ids index `tokens`; boxes are at SCALE, the rule works in points.
+                        let runs: Vec<(&str, BBox)> = c
+                            .token_ids
+                            .iter()
+                            .zip(&c.tokens)
+                            .map(|(&id, t)| {
+                                let b = tokens[id as usize].bbox;
+                                (t.as_str(), BBox::tl(b[0], b[1], b[2], b[3]).scaled(1.0 / SCALE))
+                            })
+                            .collect();
+                        super::raised::join_text(&runs)
+                    } else {
+                        c.tokens.join(" ")
+                    }),
                     column_header: c.column_header,
                     row_header: c.row_header,
                     row_section: c.row_section,

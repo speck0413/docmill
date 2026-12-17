@@ -130,7 +130,9 @@ fn main() -> Result<()> {
                     .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
             {
                 let dir = docmill::docling::pipeline::models_dir()?;
-                let models = docmill::docling::pipeline::Models::load(&dir, 4)?;
+                // --pdf-spacing docling keeps Docling's "I 2 C"; the default joins it.
+                let models =
+                    docmill::docling::pipeline::Models::load(&dir, 4, !settings.docling_spacing)?;
                 let c = docmill::docling::pipeline::convert_pdf(source, &models)?;
                 fs::create_dir_all(out)?;
                 fs::write(

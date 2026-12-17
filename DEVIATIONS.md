@@ -42,6 +42,12 @@ labels inside illustrations are outside the Markdown comparison.
 | ADS1115 | 33 | 1 |
 | ADS1115 | 41 | 1 |
 
+Builds with the `docling` feature take their text from docling-parse,
+which spaces these runs, and then apply the same join as a post-step
+(`src/docling/raised.rs`): a raised run touching letters on both sides,
+or a lowered run touching the run it hangs from, is joined in text lines
+and table cells. Nothing else in that path departs from Docling.
+
 For consumers that split runs, `--pdf-spacing docling` restores spaces
 around raised numeric runs between letters. The rule is geometric. It does
 not replace literal strings elsewhere in the document.

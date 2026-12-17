@@ -75,6 +75,8 @@ pub struct TfCell {
     pub end_col_offset_idx: i64,
     /// The tokens of the words matched to the cell, in pdf cell id order.
     pub tokens: Vec<String>,
+    /// The pdf cell id of each token.
+    pub token_ids: Vec<i64>,
     pub column_header: bool,
     pub row_header: bool,
     pub row_section: bool,
@@ -727,6 +729,7 @@ fn merge_response(m: &Matched) -> anyhow::Result<Vec<TfCell>> {
             start_col_offset_idx: -1,
             end_col_offset_idx: -1,
             tokens: Vec::new(),
+            token_ids: Vec::new(),
             column_header: false,
             row_header: false,
             row_section: false,
@@ -768,13 +771,16 @@ fn merge_response(m: &Matched) -> anyhow::Result<Vec<TfCell>> {
     let mut map: HashMap<(i64, i64), TfCell> = HashMap::new();
     for it in items {
         let key = (it.cell.start_col_offset_idx, it.cell.start_row_offset_idx);
-        let tokens: Vec<String> =
-            m.pdf_cells.iter().filter(|p| p.id == it.cell_id).map(|p| p.text.clone()).collect();
+        let matched: Vec<&Pdf> = m.pdf_cells.iter().filter(|p| p.id == it.cell_id).collect();
+        let tokens: Vec<String> = matched.iter().map(|p| p.text.clone()).collect();
+        let ids: Vec<i64> = matched.iter().map(|p| p.id).collect();
         if let Some(c) = map.get_mut(&key) {
             c.tokens.extend(tokens);
+            c.token_ids.extend(ids);
         } else {
             let mut c = it.cell;
             c.tokens = tokens;
+            c.token_ids = ids;
             keys.push(key);
             map.insert(key, c);
         }
