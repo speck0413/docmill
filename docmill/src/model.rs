@@ -457,6 +457,25 @@ impl Document {
                 m.0[key] = g[key].clone();
             }
             m.0["body"]["children"] = g["body"].clone();
+            // A reader that decoded a picture names its asset; the image
+            // follows the requested mode.
+            for p in m.0["pictures"].as_array_mut().into_iter().flatten() {
+                let Some(i) = p.as_object_mut().and_then(|o| o.remove("docmill__asset")) else {
+                    continue;
+                };
+                let Some(a) = i.as_u64().and_then(|i| self.assets.get(i as usize)) else {
+                    continue;
+                };
+                if mode == ImageMode::Placeholder {
+                    continue;
+                }
+                let uri = if mode == ImageMode::Embedded {
+                    format!("data:image/png;base64,{}", STANDARD.encode(&a.png))
+                } else {
+                    dir.join(&a.path).to_string_lossy().replace('\\', "/")
+                };
+                p["image"] = json!({"mimetype":"image/png","dpi":72,"size":{"width":a.width,"height":a.height},"uri":uri});
+            }
         }
         for page in &self.pages {
             m.page(self, page, mode, dir)

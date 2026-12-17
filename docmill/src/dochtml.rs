@@ -322,7 +322,7 @@ fn parse_hyperlink(address: &str) -> Option<String> {
     }
 }
 /// The scheme as Python's `urlsplit` finds it; Err for its ValueErrors.
-fn url_scheme(url: &str) -> Result<Option<String>, ()> {
+pub(crate) fn url_scheme(url: &str) -> Result<Option<String>, ()> {
     let url: String = url
         .trim_start_matches(|c: char| c <= ' ')
         .chars()
@@ -351,7 +351,7 @@ fn url_scheme(url: &str) -> Result<Option<String>, ()> {
 }
 /// What pydantic's `AnyUrl` rejects in the links HTML carries: a special
 /// scheme with no host, or a port that is not a number up to 65535.
-fn valid_url(url: &str, scheme: &str) -> bool {
+pub(crate) fn valid_url(url: &str, scheme: &str) -> bool {
     if !matches!(scheme, "http" | "https" | "ftp" | "ws" | "wss") {
         return true;
     }
@@ -379,7 +379,7 @@ fn valid_url(url: &str, scheme: &str) -> bool {
     })
 }
 /// `str(PurePosixPath(s))`.
-fn posix_path(s: &str) -> String {
+pub(crate) fn posix_path(s: &str) -> String {
     let root = if s.starts_with("//") && !s.starts_with("///") {
         "//"
     } else if s.starts_with('/') {
@@ -398,7 +398,7 @@ fn posix_path(s: &str) -> String {
 }
 
 /// docling's `normalize_code_language` / `detect_code_language`.
-mod code_language {
+pub(crate) mod code_language {
     use fancy_regex::Regex;
     use std::sync::LazyLock;
     const LABELS: &[&str] = &[
