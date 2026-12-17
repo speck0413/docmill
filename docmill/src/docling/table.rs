@@ -66,6 +66,12 @@ fn session(path: &Path, threads: usize) -> anyhow::Result<Mutex<Session>> {
         .map_err(|e| anyhow::anyhow!("{e}"))?
         .with_intra_threads(threads)
         .map_err(|e| anyhow::anyhow!("{e}"))?
+        // The decoder's inputs grow every step; without these the arena keeps the
+        // peak of every shape it has seen (gigabytes over a long document).
+        .with_memory_pattern(false)
+        .map_err(|e| anyhow::anyhow!("{e}"))?
+        .with_execution_providers([ort::ep::CPU::default().with_arena_allocator(false).build()])
+        .map_err(|e| anyhow::anyhow!("{e}"))?
         .commit_from_file(path)
         .map_err(|e| anyhow::anyhow!("could not load the TableFormer graph {}: {e}", path.display()))?;
     Ok(Mutex::new(s))
