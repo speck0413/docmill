@@ -22,7 +22,11 @@ Conversion options
   --ocr auto|off|force        Recognize text in PDF pages without a usable text
                               layer and in large pictures (default auto), never,
                               or on every page instead of its text layer
-  --from docling-json         Replay a saved DoclingDocument";
+  --from docling-json         Replay a saved DoclingDocument
+
+Builds with the docling feature convert PDFs with Docling's PDF pipeline and its
+models (folder $DOCMILL_DOCLING_MODELS, else docling-models beside docmill), and
+also write <stem>.confidence.json, Docling's confidence report";
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match &args[..] {
@@ -118,8 +122,53 @@ fn main() -> Result<()> {
             if target.exists() && target.canonicalize()? == source.canonicalize()? {
                 bail!("output would overwrite the input, choose another -o directory")
             }
-            if replay {
-                let (mut model, origin) = if indexed {
+            // Builds with the docling feature convert PDFs with Docling's own pipeline.
+            #[cfg(feature = "docling")]
+            let docling = if !replay
+                && source
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+            {
+                let dir = docmill::docling::pipeline::models_dir()?;
+                // --pdf-spacing docling keeps Docling's "I 2 C"; the default joins it.
+                let models =
+                    docmill::docling::pipeline::Models::load(&dir, 4, !settings.docling_spacing)?;
+                let c = docmill::docling::pipeline::convert_pdf(source, &models)?;
+                fs::create_dir_all(out)?;
+                fs::write(
+                    out.join(format!("{stem}.confidence.json")),
+                    serde_json::to_string(&c.confidence)?,
+                )?;
+                Some(c.document.to_json_string())
+            } else {
+                None
+            };
+            #[cfg(not(feature = "docling"))]
+            let docling: Option<String> = None;
+            if let Some(json) = &docling
+                && format == Output::Json
+                && mode == ImageMode::Embedded
+            {
+                // Docling's own key order, as export_to_dict writes it.
+                fs::write(&target, json)?;
+                println!("{}", target.display());
+                return Ok(());
+            }
+            if replay || docling.is_some() {
+                let (mut model, origin) = if let Some(json) = &docling {
+                    let name = source
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .context("missing filename")?;
+                    (
+                        docmill::DoclingDocument(serde_json::from_str(json)?),
+                        if indexed {
+                            Some(docmill::IndexSource::new(name, &fs::read(source)?))
+                        } else {
+                            None
+                        },
+                    )
+                } else if indexed {
                     let bytes = fs::read(source)?;
                     let name = source
                         .file_name()

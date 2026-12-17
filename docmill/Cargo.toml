@@ -35,9 +35,18 @@ candle-nn = { version="0.9.2", optional=true }
 rayon = "1"
 
 gemm = {version="0.19",features=["x86-v4"],optional=true}
+# Docling's own PDF pipeline (feature docling).
+ort = { version = "=2.0.0-rc.15", features = ["ndarray", "std", "api-24"], optional = true }
+ndarray = { version = "0.17", optional = true }
+regex = { version = "1", optional = true }
+
+[[example]]
+name = "docling_check"
+required-features = ["docling"]
 
 [build-dependencies]
 sha2 = {version="0.11",optional=true}
+cc = { version = "1", optional = true }
 
 [features]
 # Layout and table recognition, with the weights loaded at run time
@@ -45,3 +54,7 @@ sha2 = {version="0.11",optional=true}
 ml = ["dep:candle-core", "dep:candle-nn", "dep:gemm"]
 # ml with every model embedded at build time from $DOCMILL_MODELS.
 full = ["ml", "dep:sha2"]
+# Docling's PDF pipeline: docling-parse (linked from $DOCLING_PARSE_BUILD, made by
+# scripts/build-docling-parse.sh) for text cells and page images, and Docling's
+# layout and TableFormer models in ONNX Runtime. See src/docling/.
+docling = ["dep:ort", "dep:ndarray", "dep:cc", "dep:regex", "serde_json/float_roundtrip"]

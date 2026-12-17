@@ -1,4 +1,52 @@
+/// Compile the C shim over docling-parse and link the static libraries that
+/// scripts/build-docling-parse.sh leaves in $DOCLING_PARSE_BUILD.
+#[cfg(feature = "docling")]
+fn docling_parse() {
+    use std::path::PathBuf;
+    println!("cargo:rerun-if-env-changed=DOCLING_PARSE_BUILD");
+    println!("cargo:rerun-if-changed=native/docling_parse_shim.cpp");
+    let root = PathBuf::from(std::env::var_os("DOCLING_PARSE_BUILD").expect(
+        "the docling feature needs DOCLING_PARSE_BUILD: run scripts/build-docling-parse.sh and point it at the result",
+    ));
+    let src = root.join("src");
+    let build = root.join("build");
+    let ext = src.join("externals");
+    let mut cc = cc::Build::new();
+    cc.cpp(true)
+        .std("c++20")
+        .opt_level(3)
+        .file("native/docling_parse_shim.cpp")
+        .define("NDEBUG", None)
+        .define("BL_STATIC", None)
+        .define("BL_BUILD_RELEASE", None)
+        .define("LOGURU_WITH_STREAMS", "1")
+        .define("OPJ_STATIC", None)
+        .define("ROOT_PATH", "\"/nonexistent\"")
+        .warnings(false);
+    for dir in ["src", "src/edit", "src/parse", "src/pybind", "src/render", "src/third_party"] {
+        cc.include(src.join(dir));
+    }
+    cc.include(build.join("_deps/logurugitrepo-src"));
+    cc.include(build.join("_deps/blend2d-src"));
+    for dir in ["include/qpdf", "include", "include/openjpeg-2.5", "include/freetype2"] {
+        cc.include(ext.join(dir));
+    }
+    cc.compile("docling_parse_shim");
+    println!("cargo:rustc-link-search=native={}", ext.join("lib").display());
+    println!("cargo:rustc-link-search=native={}", build.join("_deps/logurugitrepo-build").display());
+    println!("cargo:rustc-link-search=native={}", build.join("_deps/blend2d-build").display());
+    println!("cargo:rustc-link-search=native={}", build.display());
+    for lib in ["qpdf", "jpeg", "openjp2", "lcms2", "loguru", "blend2d", "freetype", "pdfium_jbig2"] {
+        println!("cargo:rustc-link-lib=static={lib}");
+    }
+    for lib in ["z", "dl", "m", "pthread", "rt", "resolv", "stdc++"] {
+        println!("cargo:rustc-link-lib=dylib={lib}");
+    }
+}
+
 fn main() {
+    #[cfg(feature = "docling")]
+    docling_parse();
     println!("cargo:rerun-if-env-changed=DOCMILL_MODELS");
     #[cfg(feature = "full")]
     {
