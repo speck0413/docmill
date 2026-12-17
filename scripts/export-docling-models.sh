@@ -41,8 +41,10 @@ VIRTUAL_ENV="$work/venv" uv pip install -q --python "$work/venv/bin/python" \
   --index-url https://pypi.org/simple --extra-index-url https://download.pytorch.org/whl/cpu \
   --index-strategy unsafe-best-match -r "$here/export-requirements.txt"
 py="$work/venv/bin/python"
-# The same inputs give the same bytes: no time stamps, and hashing in Python and torch fixed.
-export PYTHONHASHSEED=0 CUDA_VISIBLE_DEVICES=""
+# The same inputs give the same bytes: no time stamps, and hashing in Python and torch fixed. MKL (which torch's
+# CPU math uses while folding constants such as batch-norm scales) takes CPU-specific paths otherwise: Intel and
+# AMD machines would round some constants one unit apart.
+export PYTHONHASHSEED=0 CUDA_VISIBLE_DEVICES="" MKL_CBWR=COMPATIBLE
 mkdir -p "$out/tableformer"
 "$py" "$here/export-heron-onnx.py" "$work/heron" "$out/heron.onnx"
 "$py" "$here/export-tableformer-onnx.py" "$work/tableformer" "$out/tableformer"

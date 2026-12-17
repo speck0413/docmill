@@ -34,6 +34,10 @@ fn docling_parse() {
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         // As docling-parse's CMakeLists builds itself with MSVC.
         cc.flag("/utf-8").flag("/bigobj").define("_USE_MATH_DEFINES", None).define("NOMINMAX", None);
+        // qpdf's headers include zlib.h: the zlib in $ZLIB_ROOT, which is also linked below.
+        if let Some(zlib) = std::env::var_os("ZLIB_ROOT") {
+            cc.include(PathBuf::from(zlib).join("include"));
+        }
     }
     cc.compile("docling_parse_shim");
     println!("cargo:rustc-link-search=native={}", ext.join("lib").display());
