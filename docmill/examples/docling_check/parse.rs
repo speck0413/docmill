@@ -1,13 +1,15 @@
-//! parse: line cells (text and rectangle) and the page images at scale 1 and 2.
+//! parse: line cells (text and rectangle), the page images at scale 1 and 2, and
+//! the page parse_score where the chunk recorded confidence.json.
 
 use crate::RefPage;
+use docmill::docling::confidence::parse_score;
 use docmill::docling::parse::Doc;
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
 pub fn run(pdf: &Path, pages: &[RefPage]) -> anyhow::Result<()> {
     let doc = Doc::open(pdf)?;
-    let (mut same_cells, mut same_img1, mut same_img2) = (0, 0, 0);
+    let (mut same_cells, mut same_img1, mut same_img2, mut scored, mut same_score) = (0, 0, 0, 0, 0);
     for r in pages {
         let no = r.no;
         let page = doc.page(no - 1)?;
@@ -28,6 +30,17 @@ pub fn run(pdf: &Path, pages: &[RefPage]) -> anyhow::Result<()> {
             println!("page {no}: {} cells vs {}", cells.len(), page.lines.len());
         }
         same_cells += ok as usize;
+        if let Ok(bytes) = std::fs::read(r.chunk.join("confidence.json")) {
+            let c: serde_json::Value = serde_json::from_slice(&bytes)?;
+            let want = c["pages"][no.to_string()]["parse_score"].as_f64().unwrap_or(f64::NAN);
+            let got = parse_score(page.lines.iter().map(|c| c.text.as_str()));
+            scored += 1;
+            if got == want || (got.is_nan() && want.is_nan()) {
+                same_score += 1;
+            } else {
+                println!("page {no}: parse_score {got} vs {want}");
+            }
+        }
         for (scale, key, count) in [(1.0, "img1", &mut same_img1), (2.0, "img2", &mut same_img2)] {
             let img = page.render(scale)?;
             let want = &pre[key];
@@ -43,11 +56,13 @@ pub fn run(pdf: &Path, pages: &[RefPage]) -> anyhow::Result<()> {
         }
     }
     println!(
-        "pages {} cells-identical {} img1-identical {} img2-identical {}",
+        "pages {} cells-identical {} img1-identical {} img2-identical {} parse-score {}/{}",
         pages.len(),
         same_cells,
         same_img1,
-        same_img2
+        same_img2,
+        same_score,
+        scored
     );
     Ok(())
 }

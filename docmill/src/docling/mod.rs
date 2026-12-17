@@ -5,6 +5,7 @@
 //! DoclingDocument; the networks run in ONNX Runtime from the same weights.
 
 pub mod assemble;
+pub mod confidence;
 pub mod document;
 pub mod geom;
 pub mod layout;
