@@ -131,7 +131,32 @@ def main():
             dynamic_shapes={"bbox_feat": None, "tag_h": {0: torch.export.Dim("cells", min=1, max=1024)}},
             opset_version=18, dynamo=True, external_data=False,
         )
+    for name in ("decoder.onnx", "bbox.onnx"):
+        strip_debug(out / name)
     shutil.copyfile(weights / "tm_config.json", out / "tm_config.json")
+
+
+def strip_debug(path):
+    """The dynamo exporter records each node's Python stack trace, with the script's path, so the same export from
+    another folder would give other bytes. Drop that per-node debug metadata; the graph itself is unchanged."""
+    import onnx
+
+    model = onnx.load(str(path))
+
+    def clean(graph):
+        for node in graph.node:
+            del node.metadata_props[:]
+            for attr in node.attribute:
+                if attr.HasField("g"):
+                    clean(attr.g)
+                for g in attr.graphs:
+                    clean(g)
+
+    clean(model.graph)
+    for f in model.functions:
+        for node in f.node:
+            del node.metadata_props[:]
+    onnx.save(model, str(path))
 
 
 if __name__ == "__main__":

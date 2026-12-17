@@ -1,12 +1,17 @@
-"""Export docling-layout-heron (8f39ad3c) to ONNX: pixel_values[B,3,640,640] -> logits, pred_boxes."""
+"""Export docling-layout-heron (8f39ad3c) to ONNX: pixel_values[B,3,640,640] -> logits, pred_boxes.
+
+    python scripts/export-heron-onnx.py WEIGHTS_DIR OUT_FILE
+
+WEIGHTS_DIR holds the Hugging Face snapshot's config.json, preprocessor_config.json and model.safetensors.
+scripts/export-docling-models.sh runs this with pinned weights and packages.
+"""
 import sys
 import numpy as np
 import torch
 from transformers import AutoModelForObjectDetection
 
-SNAP = "/home/speck/.cache/huggingface/hub/models--docling-project--docling-layout-heron/snapshots/8f39ad3c0b4c58e9c2d2c84a38465abf757272d8"
-out = sys.argv[1]
-model = AutoModelForObjectDetection.from_pretrained(SNAP).eval()
+weights, out = sys.argv[1], sys.argv[2]
+model = AutoModelForObjectDetection.from_pretrained(weights).eval()
 
 
 class Wrap(torch.nn.Module):
@@ -20,6 +25,7 @@ class Wrap(torch.nn.Module):
 
 
 w = Wrap(model).eval()
+torch.manual_seed(0)
 x = torch.rand(1, 3, 640, 640)
 with torch.inference_mode():
     ref = w(x)

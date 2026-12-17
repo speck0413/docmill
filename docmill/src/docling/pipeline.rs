@@ -11,10 +11,10 @@ use super::table::TableModel;
 use super::types::{Cluster, PageScores, PageState};
 use std::path::{Path, PathBuf};
 
-/// The models and resources, found in one folder:
-/// `heron.onnx`, `tableformer/` (encoder.onnx, decoder.onnx, bbox.onnx, tm_config.json)
-/// and `docling-parse-resources/`. The folder is $DOCMILL_DOCLING_MODELS, else
-/// `docling-models` beside the executable.
+/// The models, found in one folder: `heron.onnx` and `tableformer/` (encoder.onnx,
+/// decoder.onnx, bbox.onnx, tm_config.json), with `docling-parse-resources/` there or
+/// beside the executable. The folder is $DOCMILL_DOCLING_MODELS, else `docling-models`
+/// beside the executable.
 pub struct Models {
     layout: LayoutModel,
     tables: TableModel,
@@ -43,10 +43,12 @@ impl Models {
         };
         missing(&dir.join("heron.onnx"))?;
         missing(&dir.join("tableformer"))?;
-        missing(&dir.join("docling-parse-resources"))?;
-        if std::env::var_os("DOCMILL_DOCLING_RESOURCES").is_none() {
+        // docling-parse's resources: in this folder, else where `parse` looks for them
+        // ($DOCMILL_DOCLING_RESOURCES, or docling-parse-resources beside docmill).
+        let resources = dir.join("docling-parse-resources");
+        if resources.is_dir() && std::env::var_os("DOCMILL_DOCLING_RESOURCES").is_none() {
             // SAFETY: set once, before docling-parse is initialised and before any thread reads it.
-            unsafe { std::env::set_var("DOCMILL_DOCLING_RESOURCES", dir.join("docling-parse-resources")) };
+            unsafe { std::env::set_var("DOCMILL_DOCLING_RESOURCES", resources) };
         }
         let mut tables = TableModel::load(&dir.join("tableformer"), threads)?;
         tables.join_raised = join_raised;
