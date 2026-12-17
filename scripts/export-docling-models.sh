@@ -45,8 +45,11 @@ py="$work/venv/bin/python"
 export PYTHONHASHSEED=0 CUDA_VISIBLE_DEVICES=""
 # torch's MKL (its sqrt, sin and the like, used while folding constants such as batch-norm scales) picks its code
 # by CPU vendor, so Intel and AMD machines round some constants one unit apart; no MKL setting evens that out.
-# Answering MKL's vendor check "not Intel" everywhere gives the same bytes on any x86-64 machine.
-printf 'int mkl_serv_intel_cpu_true(void) { return 0; }\nint mkl_serv_intel_cpu(void) { return 0; }\n' > "$work/mkl-vendor.c"
+# Answering MKL's CPU checks as it answers them on AMD (not Intel, generic code) gives the same bytes on any x86-64
+# machine.
+for f in mkl_serv_intel_cpu_true mkl_serv_intel_cpu mkl_serv_cpu_detect mkl_vml_serv_cpu_detect; do
+  printf 'int %s(void) { return 0; }\n' "$f"
+done > "$work/mkl-vendor.c"
 cc -shared -fPIC -O2 -o "$work/mkl-vendor.so" "$work/mkl-vendor.c"
 mkdir -p "$out/tableformer"
 LD_PRELOAD="$work/mkl-vendor.so" "$py" "$here/export-heron-onnx.py" "$work/heron" "$out/heron.onnx"
