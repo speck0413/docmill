@@ -61,6 +61,14 @@ chartex.py and media.py) and the parts of python-pptx it relies on: shape
 order, placeholder inheritance, text frames, tables and pictures
 (python-pptx, Copyright (c) 2013 Steve Canny, MIT License).
 
+The Excel reader ports Docling's Excel backend (docling/backend/msexcel_backend.py
+and backend/utils/charts.py). Where Docling relies on openpyxl
+(https://foss.heptapod.net/openpyxl/openpyxl, Copyright (c) 2010 openpyxl,
+MIT License), it follows openpyxl's loading rules: cell values and number
+formats, built-in formats, dates, merged and hyperlink ranges, drawings and
+charts. Python's float repr and str() of dates and durations are reproduced
+for the cell text.
+
 MIT License
 
 Copyright (c) 2024 International Business Machines

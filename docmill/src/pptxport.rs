@@ -718,7 +718,7 @@ fn fragments(p: Node) -> Vec<Frag> {
             if !text.is_empty() {
                 out.push(Frag::Text(std::mem::take(&mut text)));
             }
-            let eq = py_strip(&omml_latex(c)).to_owned();
+            let eq = py_strip(&crate::omml::to_latex(c)).to_owned();
             if !eq.is_empty() {
                 out.push(Frag::Formula(eq));
             }
@@ -2043,11 +2043,6 @@ fn read_chart(space: Node) -> ChartContent {
         title,
         table,
     }
-}
-
-/// OMML to LaTeX (`oMath2Latex`). Not ported yet: an equation gives no text.
-fn omml_latex(_n: Node) -> String {
-    String::new()
 }
 
 fn cx_text(tx: Option<Node>) -> Option<String> {

@@ -20,8 +20,8 @@ mod models;
 pub use models::{LEARNED_LAYOUT, ModelPaths, Role as ModelRole, model_path, set_model_paths};
 mod ocr;
 pub use ocr::OcrMode;
-mod office;
 mod pdf;
+mod xlsxport;
 pub use pdf::render_page;
 mod model;
 mod serialize;
@@ -161,7 +161,11 @@ fn load(
         "pdf" => pdf::read(&mut d, data, options)?,
         "docx" => docxport::read(&mut d, data)?,
         "pptx" => pptxport::read(&mut d, data, options)?,
-        "xlsx" => office::read(&mut d, data, kind, options)?,
+        "xlsx" => {
+            // Cell text comes from XML, so U+FFFD is text, never a decoding error.
+            literal = true;
+            xlsxport::read(&mut d, data, options)?
+        }
         "html" | "htm" => {
             let text = web::decode(data, false)?;
             literal = text.contains(char::REPLACEMENT_CHARACTER);
