@@ -6,9 +6,17 @@
 #   scripts/export-docling-models.sh OUT_DIR
 #
 # OUT_DIR receives heron.onnx and tableformer/{encoder,decoder,bbox}.onnx and tm_config.json (about 385 MB).
-# Needs curl, sha256sum, uv, a C compiler (cc) and about 4 GB for a throwaway Python 3.13 venv with torch (CPU), kept in OUT_DIR/.work
+# Needs curl, sha256sum, uv and about 4 GB for a throwaway Python 3.13 venv with torch (CPU), kept in OUT_DIR/.work
 # and removed at the end. Licences: heron Apache-2.0, TableFormer CDLA-Permissive-2.0.
+#
+# Run it on an AMD x86-64 machine: the pinned bytes come from AMD CPUs (Zen 3 to Zen 5 agree). torch's MKL picks
+# its sqrt and matrix code by CPU vendor, so on Intel some folded constants (batch-norm scales) come out one unit
+# apart and the check below fails; no MKL setting or vendor shim evens that out.
 set -euo pipefail
+if [ "$(uname -m)" = x86_64 ] && ! grep -qm1 'AuthenticAMD' /proc/cpuinfo; then
+  echo "export-docling-models.sh: the pinned models are made on AMD CPUs; this machine's MKL rounds differently. Run it on an AMD x86-64 machine." >&2
+  exit 1
+fi
 out=${1:?usage: export-docling-models.sh OUT_DIR}
 here=$(cd "$(dirname "$0")" && pwd)
 hf=https://huggingface.co
@@ -43,17 +51,9 @@ VIRTUAL_ENV="$work/venv" uv pip install -q --python "$work/venv/bin/python" \
 py="$work/venv/bin/python"
 # The same inputs give the same bytes: no time stamps, and hashing in Python and torch fixed.
 export PYTHONHASHSEED=0 CUDA_VISIBLE_DEVICES=""
-# torch's MKL (its sqrt, sin and the like, used while folding constants such as batch-norm scales) picks its code
-# by CPU vendor, so Intel and AMD machines round some constants one unit apart; no MKL setting evens that out.
-# Answering MKL's CPU checks as it answers them on AMD (not Intel, generic code) gives the same bytes on any x86-64
-# machine.
-for f in mkl_serv_intel_cpu_true mkl_serv_intel_cpu mkl_serv_cpu_detect mkl_vml_serv_cpu_detect; do
-  printf 'int %s(void) { return 0; }\n' "$f"
-done > "$work/mkl-vendor.c"
-cc -shared -fPIC -O2 -o "$work/mkl-vendor.so" "$work/mkl-vendor.c"
 mkdir -p "$out/tableformer"
-LD_PRELOAD="$work/mkl-vendor.so" "$py" "$here/export-heron-onnx.py" "$work/heron" "$out/heron.onnx"
-LD_PRELOAD="$work/mkl-vendor.so" "$py" "$here/export-tableformer-onnx.py" "$work/tableformer" "$out/tableformer"
+"$py" "$here/export-heron-onnx.py" "$work/heron" "$out/heron.onnx"
+"$py" "$here/export-tableformer-onnx.py" "$work/tableformer" "$out/tableformer"
 rm -rf "$work"
 (cd "$out" && sha256sum -c "$here/docling-models.sha256")
 echo "docling models in $out"
