@@ -208,7 +208,12 @@ impl<'a> Writer<'a> {
     /// spaces (an inline group's runs as they are); a table gives its grid cells'
     /// text, a cell repeated in each slot it spans, rich cells once.
     fn flat(&self, n: &'a V, depth: usize) -> String {
-        if depth > 256 || n["content_layer"] == "furniture" {
+        if depth > 256
+            || matches!(
+                n["content_layer"].as_str(),
+                Some("furniture" | "notes" | "invisible")
+            )
+        {
             return String::new();
         }
         let mut parts: Vec<String> = Vec::new();
@@ -294,7 +299,13 @@ impl<'a> Writer<'a> {
         let mut labels = array(&pic["children"])
             .iter()
             .filter_map(|r| self.resolve(r))
-            .filter(|v| v["label"] == "text" && v["content_layer"] != "furniture")
+            .filter(|v| {
+                v["label"] == "text"
+                    && !matches!(
+                        v["content_layer"].as_str(),
+                        Some("furniture" | "notes" | "invisible")
+                    )
+            })
             .map(|v| string(&v["text"]));
         array(&pic["meta"]["docmill__label_rows"])
             .iter()
@@ -551,7 +562,10 @@ impl<'a> Writer<'a> {
         } = scope;
         let me = string(&n["self_ref"]);
         if depth > 256
-            || n["content_layer"] == "furniture"
+            || matches!(
+                n["content_layer"].as_str(),
+                Some("furniture" | "notes" | "invisible")
+            )
             || !floating && me.starts_with("#/texts/") && self.attached.contains(me)
             || !self.seen.insert(me)
         {

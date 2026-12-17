@@ -30,6 +30,7 @@ mod dochtml;
 mod docxport;
 mod latexenc;
 mod omml;
+mod pptxport;
 mod pyhtml;
 mod web;
 pub use model::{DoclingDocument, ImageMode, Output};
@@ -159,7 +160,8 @@ fn load(
     match kind {
         "pdf" => pdf::read(&mut d, data, options)?,
         "docx" => docxport::read(&mut d, data)?,
-        "pptx" | "xlsx" => office::read(&mut d, data, kind, options)?,
+        "pptx" => pptxport::read(&mut d, data, options)?,
+        "xlsx" => office::read(&mut d, data, kind, options)?,
         "html" | "htm" => {
             let text = web::decode(data, false)?;
             literal = text.contains(char::REPLACEMENT_CHARACTER);

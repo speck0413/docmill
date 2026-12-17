@@ -55,6 +55,12 @@ converter was adapted by the Docling Contributors from dwml
 single-character table of pylatexenc 2.11 (Copyright (c) 2015-2019 Philippe
 Faist, MIT License), because Docling reads Word files with them.
 
+The PowerPoint reader ports Docling's PowerPoint backend
+(docling/backend/mspowerpoint_backend.py, with backend/utils/charts.py,
+chartex.py and media.py) and the parts of python-pptx it relies on: shape
+order, placeholder inheritance, text frames, tables and pictures
+(python-pptx, Copyright (c) 2013 Steve Canny, MIT License).
+
 MIT License
 
 Copyright (c) 2024 International Business Machines

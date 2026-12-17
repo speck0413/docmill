@@ -476,6 +476,12 @@ impl Document {
                 };
                 p["image"] = json!({"mimetype":"image/png","dpi":72,"size":{"width":a.width,"height":a.height},"uri":uri});
             }
+            // Slides carry their pages, and video or audio objects are tracks.
+            for key in ["pages", "tracks"] {
+                if let Some(v) = g.get(key) {
+                    m.0[key] = v.clone();
+                }
+            }
         }
         for page in &self.pages {
             m.page(self, page, mode, dir)
