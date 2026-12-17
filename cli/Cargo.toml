@@ -22,3 +22,4 @@ pulldown-cmark = { version = "0.13", default-features = false }
 [features]
 ml = ["docmill/ml"]
 full = ["docmill/full"]
+docling = ["docmill/docling"]
