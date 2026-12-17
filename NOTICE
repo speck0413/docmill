@@ -46,6 +46,15 @@ and code_language.py). The tree it walks follows CPython's html.parser
 (Copyright (c) Leonard Richardson, MIT License), because Docling parses HTML
 with them.
 
+The Word reader ports Docling's Word backend (docling/backend/msword_backend.py,
+docling/backend/docx/ and the Symbol font table in symbol_fonts.py, which
+follows the Adobe Symbol Encoding to Unicode mapping). Its OMML to LaTeX
+converter was adapted by the Docling Contributors from dwml
+(https://github.com/xiilei/dwml). It follows python-docx's reading rules
+(Copyright (c) 2013 Steve Canny, MIT License), and latexenc.rs holds the
+single-character table of pylatexenc 2.11 (Copyright (c) 2015-2019 Philippe
+Faist, MIT License), because Docling reads Word files with them.
+
 MIT License
 
 Copyright (c) 2024 International Business Machines

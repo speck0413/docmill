@@ -175,99 +175,6 @@ fn table(n: Node) -> Result<Block> {
     }
     Ok(Block::Table(grid))
 }
-fn word(d: &mut Document, z: &mut Parts) -> Result<()> {
-    let file = "word/document.xml";
-    let s = xml(z, file)?;
-    let doc = Xml::parse(&s)?;
-    let rels = links(z, file);
-    let mut p = Page::default();
-    let styles = xml(z, "word/styles.xml").unwrap_or_default();
-    let styles = Xml::parse(&styles).ok();
-    let numbering = xml(z, "word/numbering.xml").unwrap_or_default();
-    let numbering = Xml::parse(&numbering).ok();
-    let mut counters = HashMap::new();
-    let body = find(doc.root(), "body").context("no Word body")?;
-    for n in body.descendants().filter(|x| {
-        matches!(x.tag_name().name(), "p" | "tbl")
-            && !x
-                .ancestors()
-                .skip(1)
-                .any(|a| matches!(a.tag_name().name(), "tbl" | "p"))
-    }) {
-        if n.has_tag_name("tbl") {
-            p.blocks.push(table(n)?);
-            pictures(d, z, &rels, &mut p, n);
-            continue;
-        }
-        let id = val(n, "pStyle");
-        let style = styles.as_ref().and_then(|s| {
-            s.descendants()
-                .find(|x| x.has_tag_name("style") && attr(*x, "styleId") == id)
-        });
-        let name = style
-            .map_or(id, |x| val(x, "name"))
-            .to_lowercase()
-            .replace(' ', "");
-        let runs = rich(n, &rels);
-        let t: String = runs.iter().map(|r| r.text.as_str()).collect();
-        if !t.is_empty() {
-            let num = find(n, "numPr").or_else(|| style.and_then(|x| find(x, "numPr")));
-            let level = name
-                .strip_prefix("heading")
-                .and_then(|x| x.parse::<usize>().ok())
-                .or_else(|| {
-                    val(n, "outlineLvl")
-                        .parse::<usize>()
-                        .ok()
-                        .map(|x| x.min(5) + 1)
-                });
-            p.blocks.push(if name == "title" {
-                Block::Heading(1, t)
-            } else if let Some(l) = level {
-                Block::Heading(l.min(5) + 1, t)
-            } else if name == "caption" {
-                Block::Caption(t)
-            } else if num.is_some_and(|x| val(x, "numId") != "0")
-                || name.starts_with("listbullet")
-                || name.starts_with("listnumber")
-            {
-                let num = num.unwrap_or(n);
-                let id = val(num, "numId");
-                let depth = val(num, "ilvl").parse().unwrap_or(0);
-                let ordered = numbering
-                    .as_ref()
-                    .and_then(|doc| {
-                        let a = doc
-                            .descendants()
-                            .find(|x| x.has_tag_name("num") && attr(*x, "numId") == id)?;
-                        let b = doc.descendants().find(|x| {
-                            x.has_tag_name("abstractNum")
-                                && attr(*x, "abstractNumId") == val(a, "abstractNumId")
-                        })?;
-                        b.children()
-                            .find(|x| {
-                                x.has_tag_name("lvl") && attr(*x, "ilvl") == depth.to_string()
-                            })
-                            .map(|x| val(x, "numFmt") != "bullet")
-                    })
-                    .unwrap_or(name.starts_with("listnumber"));
-                let marker = if ordered {
-                    let i = counters.entry((id, depth)).or_insert(0);
-                    *i += 1;
-                    format!("{i}.")
-                } else {
-                    "-".into()
-                };
-                Block::RichList(depth, marker, runs)
-            } else {
-                Block::Inline(runs)
-            })
-        }
-        pictures(d, z, &rels, &mut p, n)
-    }
-    d.pages.push(p);
-    Ok(())
-}
 fn shape_bounds(n: Node) -> Option<[f32; 4]> {
     let transform = find(n, "xfrm")?;
     let x: f32 = prop(transform, "off", "x").parse().ok()?;
@@ -511,9 +418,6 @@ fn sheet(p: &mut Page, root: Node, shared: &[String]) -> Result<()> {
 }
 pub fn read(d: &mut Document, data: &[u8], kind: &str, options: &Options) -> Result<()> {
     let mut z = zip::ZipArchive::new(Cursor::new(data))?;
-    if kind == "docx" {
-        return word(d, &mut z);
-    }
     let slides = kind == "pptx";
     let (file, tag) = if slides {
         ("ppt/presentation.xml", "sldId")
