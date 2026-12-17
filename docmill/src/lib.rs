@@ -27,6 +27,7 @@ mod model;
 mod serialize;
 pub use serialize::MarkdownOptions;
 mod dochtml;
+mod pptxport;
 mod pyhtml;
 mod web;
 pub use model::{DoclingDocument, ImageMode, Output};
@@ -155,7 +156,8 @@ fn load(
     let mut literal = false;
     match kind {
         "pdf" => pdf::read(&mut d, data, options)?,
-        "docx" | "pptx" | "xlsx" => office::read(&mut d, data, kind, options)?,
+        "pptx" => pptxport::read(&mut d, data, options)?,
+        "docx" | "xlsx" => office::read(&mut d, data, kind, options)?,
         "html" | "htm" => {
             let text = web::decode(data, false)?;
             literal = text.contains(char::REPLACEMENT_CHARACTER);

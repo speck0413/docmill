@@ -457,6 +457,12 @@ impl Document {
                 m.0[key] = g[key].clone();
             }
             m.0["body"]["children"] = g["body"].clone();
+            // Slides carry their pages, and video or audio objects are tracks.
+            for key in ["pages", "tracks"] {
+                if let Some(v) = g.get(key) {
+                    m.0[key] = v.clone();
+                }
+            }
         }
         for page in &self.pages {
             m.page(self, page, mode, dir)

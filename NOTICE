@@ -46,6 +46,12 @@ and code_language.py). The tree it walks follows CPython's html.parser
 (Copyright (c) Leonard Richardson, MIT License), because Docling parses HTML
 with them.
 
+The PowerPoint reader ports Docling's PowerPoint backend
+(docling/backend/mspowerpoint_backend.py, with backend/utils/charts.py,
+chartex.py and media.py) and the parts of python-pptx it relies on: shape
+order, placeholder inheritance, text frames, tables and pictures
+(python-pptx, Copyright (c) 2013 Steve Canny, MIT License).
+
 MIT License
 
 Copyright (c) 2024 International Business Machines

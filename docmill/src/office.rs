@@ -268,118 +268,6 @@ fn word(d: &mut Document, z: &mut Parts) -> Result<()> {
     d.pages.push(p);
     Ok(())
 }
-fn shape_bounds(n: Node) -> Option<[f32; 4]> {
-    let transform = find(n, "xfrm")?;
-    let x: f32 = prop(transform, "off", "x").parse().ok()?;
-    let y: f32 = prop(transform, "off", "y").parse().ok()?;
-    Some([
-        x,
-        y,
-        x + prop(transform, "ext", "cx").parse::<f32>().ok()?,
-        y + prop(transform, "ext", "cy").parse::<f32>().ok()?,
-    ])
-}
-// Placeholders inherit transforms from the slide layout, then the master.
-fn placeholders(z: &mut Parts, rels: &Links) -> BTreeMap<String, [f32; 4]> {
-    let mut result = BTreeMap::new();
-    let mut links_for_part = rels.clone();
-    for folder in ["slideLayouts", "slideMasters"] {
-        let Some(path) = links_for_part
-            .values()
-            .filter(|s| s.split('/').any(|p| p == folder))
-            .min()
-        else {
-            break;
-        };
-        if let Ok(s) = xml(z, path)
-            && let Ok(doc) = Xml::parse(&s)
-        {
-            for n in doc.descendants().filter(|n| n.has_tag_name("sp")) {
-                if let Some(ph) = find(n, "ph")
-                    && let Some(rect) = shape_bounds(n)
-                {
-                    result.entry(attr(ph, "idx").to_owned()).or_insert(rect);
-                }
-            }
-        }
-        links_for_part = links(z, path);
-    }
-    result
-}
-fn slide(d: &mut Document, z: &mut Parts, rels: &Links, p: &mut Page, root: Node) -> Result<()> {
-    let inherited = placeholders(z, rels);
-    for n in root
-        .descendants()
-        .filter(|x| matches!(x.tag_name().name(), "sp" | "pic" | "tbl"))
-    {
-        let bounds = shape_bounds(n)
-            .or_else(|| find(n, "ph").and_then(|ph| inherited.get(attr(ph, "idx")).copied()))
-            .unwrap_or([0., 0., p.width, p.height]);
-        match n.tag_name().name() {
-            "pic" => pictures(d, z, rels, p, n),
-            "tbl" => p.blocks.push(table(n)?),
-            _ => {
-                let ph = find(n, "ph");
-                let kind = prop(n, "ph", "type");
-                let mut i = 0;
-                for para in n.descendants().filter(|x| x.has_tag_name("p")) {
-                    let runs = rich(para, rels);
-                    let t: String = runs.iter().map(|r| r.text.as_str()).collect();
-                    let depth = prop(para, "pPr", "lvl").parse().unwrap_or(0);
-                    let ordered = find(para, "buAutoNum").is_some();
-                    if matches!(kind, "title" | "ctrTitle") {
-                        if !t.is_empty() {
-                            p.blocks.push(Block::Heading(1, t))
-                        }
-                    } else if find(para, "buNone").is_none()
-                        && (ordered
-                            || find(para, "buChar").is_some()
-                            || ph.is_some() && matches!(kind, "" | "body" | "obj"))
-                    {
-                        i += 1;
-                        p.blocks.push(Block::RichList(
-                            depth,
-                            if ordered { format!("{i}.") } else { "-".into() },
-                            runs,
-                        ))
-                    } else if !t.is_empty() {
-                        p.blocks.push(Block::Inline(runs))
-                    }
-                }
-            }
-        }
-        p.bounds.resize(p.blocks.len(), bounds);
-    }
-    Ok(())
-}
-/// Follow the slide relationship, since slide and note part numbers
-/// need not agree. Ignore dates, headers, footers and slide thumbnails.
-fn speaker_notes(z: &mut Parts, path: &str, p: &mut Page) -> Result<()> {
-    let notes = relationships(z, path, Some("notesSlide"));
-    let Some(name) = notes.values().min() else {
-        return Ok(());
-    };
-    let xml = xml(z, name)?;
-    let doc = Xml::parse(&xml)?;
-    let mut first = true;
-    for sp in doc.descendants().filter(|n| n.has_tag_name("sp")) {
-        if find(sp, "ph").is_some() && prop(sp, "ph", "type") != "body" {
-            continue;
-        }
-        for para in sp.descendants().filter(|n| n.has_tag_name("p")) {
-            let line = text(para);
-            if line.trim().is_empty() {
-                continue;
-            }
-            if first {
-                p.blocks.push(Block::Heading(2, "Speaker notes".into()));
-                first = false;
-            }
-            p.blocks.push(Block::Text(line.trim().into()));
-        }
-    }
-    Ok(())
-}
 fn coord(s: &str) -> Option<(usize, usize)> {
     let mut col = 0usize;
     for c in s.bytes().take_while(u8::is_ascii_alphabetic) {
@@ -514,20 +402,15 @@ pub fn read(d: &mut Document, data: &[u8], kind: &str, options: &Options) -> Res
     if kind == "docx" {
         return word(d, &mut z);
     }
-    let slides = kind == "pptx";
-    let (file, tag) = if slides {
-        ("ppt/presentation.xml", "sldId")
-    } else {
-        ("xl/workbook.xml", "sheet")
-    };
+    let file = "xl/workbook.xml";
     let main = xml(&mut z, file)?;
     let doc = Xml::parse(&main)?;
-    let parts = doc.descendants().filter(|x| x.has_tag_name(tag));
+    let parts = doc.descendants().filter(|x| x.has_tag_name("sheet"));
     let total = parts.clone().count();
     options.check(Limit::Pages, total as u64)?;
     let links_main = links(&mut z, file);
     let mut shared = vec![];
-    if !slides && let Ok(s) = xml(&mut z, "xl/sharedStrings.xml") {
+    if let Ok(s) = xml(&mut z, "xl/sharedStrings.xml") {
         shared = Xml::parse(&s)?
             .descendants()
             .filter(|n| n.has_tag_name("si"))
@@ -547,21 +430,12 @@ pub fn read(d: &mut Document, data: &[u8], kind: &str, options: &Options) -> Res
             name: attr(n, "name").into(),
             ..Default::default()
         };
-        if slides {
-            p.width = prop(doc.root(), "sldSz", "cx").parse().unwrap_or(0.);
-            p.height = prop(doc.root(), "sldSz", "cy").parse().unwrap_or(0.);
-            slide(d, &mut z, &rels, &mut p, part.root())?;
-            if options.speaker_notes {
-                speaker_notes(&mut z, path, &mut p)?;
-            }
-        } else {
-            sheet(&mut p, part.root(), &shared)?;
-            for drawing in part.descendants().filter(|x| x.has_tag_name("drawing")) {
-                if let Some(path) = rels.get(attr(drawing, "id")) {
-                    let s = xml(&mut z, path)?;
-                    let r = links(&mut z, path);
-                    pictures(d, &mut z, &r, &mut p, Xml::parse(&s)?.root())
-                }
+        sheet(&mut p, part.root(), &shared)?;
+        for drawing in part.descendants().filter(|x| x.has_tag_name("drawing")) {
+            if let Some(path) = rels.get(attr(drawing, "id")) {
+                let s = xml(&mut z, path)?;
+                let r = links(&mut z, path);
+                pictures(d, &mut z, &r, &mut p, Xml::parse(&s)?.root())
             }
         }
         d.pages.push(p);
