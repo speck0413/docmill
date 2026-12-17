@@ -4,9 +4,10 @@
 //! relies on them (styles, run properties, sections, hyperlinks).
 //! Function names follow the Python ones.
 //!
-//! Not ported: rendering through LibreOffice (EMF/WMF pictures, pictures the
-//! image decoder cannot read, and shapes become pictures without an image),
-//! reviewer comments and XML comments (both in the notes layer), .doc/.rtf.
+//! It follows Docling running without LibreOffice: EMF/WMF pictures and
+//! pictures the decoder cannot read become pictures without an image, and
+//! shapes and SmartArt outside text boxes are skipped. Not ported: reviewer
+//! comments and XML comments (both in the notes layer), .doc/.rtf.
 use crate::{Asset, Document, Limit, limits, omml};
 use anyhow::{Context, Result};
 use roxmltree::{Document as Xml, Node};
@@ -1604,14 +1605,15 @@ impl<'a, 'i> Backend<'a, 'i> {
                     added.extend(self.handle_text_elements(element, false)?);
                 }
             } else if !drawings.is_empty() {
-                let (charts, others): (Vec<Node>, Vec<Node>) = drawings
+                // Other DrawingML (shapes, SmartArt) needs LibreOffice, and
+                // Docling adds nothing for it without a converter.
+                let charts: Vec<Node> = drawings
                     .iter()
-                    .partition(|d| find_desc(**d, C, "chart").is_some());
+                    .copied()
+                    .filter(|d| find_desc(*d, C, "chart").is_some())
+                    .collect();
                 for c in charts {
                     added.push(self.handle_chart(c));
-                }
-                if !others.is_empty() {
-                    self.handle_drawingml();
                 }
                 if tag == "p" && Self::has_paragraph_text(element) {
                     added.extend(self.handle_text_elements(element, true)?);
@@ -3070,7 +3072,7 @@ impl<'a, 'i> Backend<'a, 'i> {
         }
         elem_ref
     }
-    /// `_handle_drawingml` without LibreOffice: a picture with no image.
+    /// `_handle_drawingml` in a text box without LibreOffice: a picture with no image.
     fn handle_drawingml(&mut self) {
         let level = self.get_level();
         let parent = self.parents.get(level - 1);

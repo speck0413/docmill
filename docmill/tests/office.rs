@@ -71,6 +71,14 @@ fn word_hides_vanished_text_and_reads_equations() {
     assert_eq!(m, "Shown\n\n$$\\frac{a}{b}$$")
 }
 #[test]
+fn word_skips_shapes_it_cannot_draw() {
+    // Docling without LibreOffice adds nothing for a shape; docmill follows it.
+    let body = "<w:p><w:r><w:drawing><wp:anchor xmlns:wp='http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing'><a:graphic xmlns:a='http://schemas.openxmlformats.org/drawingml/2006/main'><a:graphicData><wps:wsp xmlns:wps='http://schemas.microsoft.com/office/word/2010/wordprocessingShape'/></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r><w:r><w:t>After</w:t></w:r></w:p>";
+    let d = parse("docx", &word_package(body, &[])).unwrap();
+    assert_eq!(d.to_markdown(), "After");
+    assert!(!d.to_json().contains("\"picture\""));
+}
+#[test]
 fn slides() {
     let b = package(&[
         (
