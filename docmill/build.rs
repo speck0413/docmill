@@ -31,11 +31,31 @@ fn docling_parse() {
     for dir in ["include/qpdf", "include", "include/openjpeg-2.5", "include/freetype2"] {
         cc.include(ext.join(dir));
     }
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        // As docling-parse's CMakeLists builds itself with MSVC.
+        cc.flag("/utf-8").flag("/bigobj").define("_USE_MATH_DEFINES", None).define("NOMINMAX", None);
+    }
     cc.compile("docling_parse_shim");
     println!("cargo:rustc-link-search=native={}", ext.join("lib").display());
     println!("cargo:rustc-link-search=native={}", build.join("_deps/logurugitrepo-build").display());
     println!("cargo:rustc-link-search=native={}", build.join("_deps/blend2d-build").display());
     println!("cargo:rustc-link-search=native={}", build.display());
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        // MSVC names libjpeg-turbo's static library jpeg-static, and zlib comes from $ZLIB_ROOT,
+        // the same static zlib (built with /MD) docling-parse's CMake found.
+        println!("cargo:rerun-if-env-changed=ZLIB_ROOT");
+        let zlib = PathBuf::from(std::env::var_os("ZLIB_ROOT").expect(
+            "the docling feature on Windows needs ZLIB_ROOT: the static zlib docling-parse was built with",
+        ));
+        println!("cargo:rustc-link-search=native={}", zlib.join("lib").display());
+        for lib in ["qpdf", "jpeg-static", "openjp2", "lcms2", "loguru", "blend2d", "freetype", "pdfium_jbig2", "zlib"] {
+            println!("cargo:rustc-link-lib=static={lib}");
+        }
+        for lib in ["advapi32", "dbghelp", "user32"] {
+            println!("cargo:rustc-link-lib=dylib={lib}");
+        }
+        return;
+    }
     for lib in ["qpdf", "jpeg", "openjp2", "lcms2", "loguru", "blend2d", "freetype", "pdfium_jbig2"] {
         println!("cargo:rustc-link-lib=static={lib}");
     }

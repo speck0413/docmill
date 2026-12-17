@@ -4,7 +4,8 @@
 # Then build docmill with DOCLING_PARSE_BUILD=OUT_DIR, and ship OUT_DIR/src/docling_parse/pdf_resources
 # as docling-parse-resources beside the docmill executable (or set DOCMILL_DOCLING_RESOURCES).
 # Needs cmake, ninja, a C++20 compiler, git and zlib headers; CMake fetches qpdf, Blend2D, FreeType,
-# libjpeg, OpenJPEG, lcms2 and the JBIG2 decoder at the tags docling-parse pins.
+# libjpeg, OpenJPEG, lcms2 and the JBIG2 decoder at the tags docling-parse pins. On Windows, run it from
+# Git Bash in an MSVC developer environment, with ZLIB_ROOT set to a static zlib built with /MD and PYTHON=python.
 set -euo pipefail
 out=${1:?usage: build-docling-parse.sh OUT_DIR}
 version=7.29.0
@@ -18,11 +19,11 @@ if [ ! -d src ]; then
   tar -xzf docling_parse.tar.gz
   mv "docling_parse-$version" src
   # The Python binding is not needed: cut the CMake file before it.
-  python3 - src/CMakeLists.txt <<'EOF'
+  "${PYTHON:-python3}" - src/CMakeLists.txt <<'EOF'
 import sys
 p = sys.argv[1]
-t = open(p).read()
-open(p, "w").write(t[: t.index("find_package(pybind11 CONFIG REQUIRED)")])
+t = open(p, encoding="utf-8", newline="").read()
+open(p, "w", encoding="utf-8", newline="").write(t[: t.index("find_package(pybind11 CONFIG REQUIRED)")])
 EOF
 fi
 cmake -S src -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
